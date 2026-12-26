@@ -3,13 +3,32 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
                             QLabel, QTableWidget, QTableWidgetItem, QCheckBox, QMenu, QMessageBox,
                             QHeaderView, QFileDialog)
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtGui import QIcon
 import sys
 import os
 import threading
+import ctypes
+from pathlib import Path
 import onedrive_downloader
 from paths import CACHE_DIR, hide_directory
 from send_to_aria2 import send_to_aria2, load_config, save_config, validate_rpc_url
 from version import __version__
+
+
+def _get_app_icon():
+    """加载应用图标，兼容源码运行与 Nuitka 单文件打包。"""
+    base_dir = Path(__file__).resolve().parent
+    candidates = [
+        base_dir / "assets" / ("icon.ico" if os.name == "nt" else "icon-256.png"),
+        base_dir / "assets" / "icon-256.png",
+        Path("assets") / ("icon.ico" if os.name == "nt" else "icon-256.png"),
+    ]
+    for path in candidates:
+        if path.exists():
+            icon = QIcon(str(path))
+            if not icon.isNull():
+                return icon
+    return None
 
 
 class FetchFilesWorker(QThread):
@@ -137,6 +156,9 @@ class MainWindow(QMainWindow):
         # 设置缓存目录为隐藏
         hide_directory(CACHE_DIR)
         self.setWindowTitle(f"OneDrive个人版下载器 {self.version}")
+        icon = _get_app_icon()
+        if icon is not None:
+            self.setWindowIcon(icon)
         self.setMinimumSize(900, 700)
         
         # 设置全局字体
@@ -753,7 +775,17 @@ class MainWindow(QMainWindow):
             self.append_status(f"导出失败: {str(e)}")
 
 def main():
+    if os.name == "nt":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "goukey.onedrive-downloader"
+            )
+        except Exception:
+            pass
     app = QApplication(sys.argv)
+    icon = _get_app_icon()
+    if icon is not None:
+        app.setWindowIcon(icon)
     # 设置中文本地化
     from PyQt6.QtCore import QTranslator, QLocale
     translator = QTranslator()

@@ -59,6 +59,7 @@ jobs:
           --onefile `
           --enable-plugin=pyqt6 `
           --include-package-data=certifi `
+          --include-data-dir=assets=assets `
           --windows-icon-from-ico=assets/icon.ico `
           --follow-imports `
           --output-dir=build `
@@ -100,6 +101,7 @@ jobs:
           --onefile \
           --enable-plugin=pyqt6 \
           --include-package-data=certifi \
+          --include-data-dir=assets=assets \
           --linux-icon=assets/icon-256.png \
           --include-package=requests \
           --follow-imports \
