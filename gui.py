@@ -607,6 +607,13 @@ class MainWindow(QMainWindow):
             self.link_hint_label.setText("✅ 链接格式正确，请点击“获取文件列表”按钮")
             self.link_hint_label.setStyleSheet("color: #107c41; font-size: 9pt; padding-left: 65px;")
     
+    def closeEvent(self, event):
+        """关闭窗口时等待后台线程结束，避免销毁运行中的 QThread。"""
+        for worker in (self._fetch_worker, self._push_worker):
+            if worker is not None and worker.isRunning():
+                worker.wait(3000)
+        super().closeEvent(event)
+
     def show_context_menu(self, pos):
         """显示中文右键菜单"""
         input_widget = self.sender()  # 获取触发事件的输入框

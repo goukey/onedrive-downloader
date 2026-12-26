@@ -128,16 +128,6 @@ def _extract_relative_folder(root_folder, is_sharepoint):
     return relative
 
 
-def _build_sub_url(redirect_url, sub_query):
-    """仅基于 scheme/netloc/path 构造子目录 AllItems.aspx URL，避免 query 中的 '/' 截断路径。"""
-    split_url = urllib.parse.urlsplit(redirect_url)
-    parent_path = split_url.path.rsplit("/", 1)[0]
-    new_path = f"{parent_path}/AllItems.aspx" if parent_path else "/AllItems.aspx"
-    return urllib.parse.urlunsplit(
-        (split_url.scheme, split_url.netloc, new_path, urllib.parse.urlencode(sub_query), "")
-    )
-
-
 def _write_cache(files):
     """统一写入缓存文件，空列表也会覆盖旧缓存避免残留。"""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
