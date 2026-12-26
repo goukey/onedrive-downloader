@@ -5,15 +5,43 @@ on:
     branches: [main]
     tags:
       - 'v*'
+  workflow_dispatch:
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Python 3.10
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.10'
+
+    - name: Install system dependencies for Qt offscreen tests
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          libegl1 libgl1 libfontconfig1 libglib2.0-0 libxkbcommon0 libdbus-1-3
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+
+    - name: Run unit tests
+      env:
+        QT_QPA_PLATFORM: offscreen
+      run: python -m unittest discover -s tests -v
+
   build-windows:
+    needs: test
     runs-on: windows-latest
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v7
     
     - name: Set up Python 3.10
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v7
       with:
         python-version: '3.10'
         
@@ -21,39 +49,37 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
-        pip install nuitka ordered-set zstandard
+        pip install "nuitka>=2.5,<3" "ordered-set>=4.1,<5" "zstandard>=0.22,<1"
     
     - name: Build Windows executable
       run: |
-        # 创建缓存目录并下载 Dependency Walker
-        $depCachePath = "$env:LOCALAPPDATA\Nuitka\Nuitka\Cache\downloads\depends\x86_64"
-        New-Item -Path $depCachePath -ItemType Directory -Force
-        Invoke-WebRequest -Uri "https://dependencywalker.com/depends22_x64.zip" -OutFile "$depCachePath\depends22_x64.zip"
-        Expand-Archive -Path "$depCachePath\depends22_x64.zip" -DestinationPath $depCachePath -Force
-
         python -m nuitka `
+          --assume-yes-for-downloads `
           --windows-console-mode=disable `
           --onefile `
           --enable-plugin=pyqt6 `
-          --windows-icon-from-ico=assets/icon.ico `
+          --include-package-data=certifi `
+          --include-data-dir=assets=assets `
+          --windows-icon-from-ico=assets/light/icon.ico `
           --follow-imports `
           --output-dir=build `
           --output-filename="OneDrive-Downloader-Windows.exe" `
           gui.py
     
     - name: Upload Windows artifact
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: OneDrive-Downloader-Windows.exe
         path: build/OneDrive-Downloader-Windows.exe
 
   build-linux:
-    runs-on: ubuntu-latest
+    needs: test
+    runs-on: ubuntu-22.04
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v7
     
     - name: Set up Python 3.10
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v7
       with:
         python-version: '3.10'
         
@@ -66,14 +92,17 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
-        pip install nuitka ordered-set zstandard
+        pip install "nuitka>=2.5,<3" "ordered-set>=4.1,<5" "zstandard>=0.22,<1"
     
     - name: Build Linux executable
       run: |
         python -m nuitka \
+          --assume-yes-for-downloads \
           --onefile \
           --enable-plugin=pyqt6 \
-          --linux-icon=assets/icon-256.png \
+          --include-package-data=certifi \
+          --include-data-dir=assets=assets \
+          --linux-icon=assets/light/icon-256.png \
           --include-package=requests \
           --follow-imports \
           --output-dir=build \
@@ -84,7 +113,7 @@ jobs:
       run: chmod +x build/OneDrive-Downloader-Linux
     
     - name: Upload Linux artifact
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: OneDrive-Downloader-Linux
         path: build/OneDrive-Downloader-Linux
@@ -93,75 +122,65 @@ jobs:
   create-release:
     needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
-    # 只在标签推送时运行
-    if: startsWith(github.ref, 'refs/tags/v')
+    # 仅在推送 v* 标签时发布 Release（手动触发只生成构建产物）
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag matches version.py
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/}
+          FILE_VERSION="v$(python3 -c "import version; print(version.__version__)")"
+          if [ "$VERSION" != "$FILE_VERSION" ]; then
+            echo "::error::Tag ($VERSION) 与 version.py ($FILE_VERSION) 不一致！"
+            exit 1
+          fi
       
       - name: Get Version and Changelog
         id: get_version
         run: |
-          if [[ $GITHUB_REF == refs/tags/* ]]; then
-            # 从标签获取版本
-            VERSION=${GITHUB_REF#refs/tags/}
-            
-            # 确保获取完整的标签历史
-            git fetch --tags --force
-            
-            # 获取标签消息 (使用更可靠的方法)
-            TAG_MESSAGE=$(git tag -n100 --format='%(contents)' $VERSION)
-            
-            echo "tag_message<<EOF" >> $GITHUB_OUTPUT
-            echo "$TAG_MESSAGE" >> $GITHUB_OUTPUT
-            echo "EOF" >> $GITHUB_OUTPUT
-            
-            # 调试输出
-            echo "获取到的标签消息:"
-            echo "$TAG_MESSAGE"
-          else
-            # 从 version.py 获取版本
-            VERSION=$(python -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('version.py').read()).group(1))")
-            VERSION="v$VERSION"
-          fi
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "date=$(date +'%Y-%m-%d')" >> $GITHUB_OUTPUT
+          VERSION=${GITHUB_REF#refs/tags/}
+          git fetch --tags --force
           
-          # 始终生成提交记录作为备用更新日志
-          if [[ $GITHUB_REF == refs/tags/* ]]; then
-            # 如果是标签，获取上一个标签到当前标签的提交
-            PREVIOUS_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-            if [ -n "$PREVIOUS_TAG" ]; then
-              CHANGELOG=$(git log --pretty=format:"- %s" $PREVIOUS_TAG..$VERSION)
-            else
-              # 如果没有上一个标签，获取最近10条提交
-              CHANGELOG=$(git log --pretty=format:"- %s" -n 10)
-            fi
+          TAG_MESSAGE=$(git tag -n100 --format='%(contents)' "$VERSION")
+          DELIM="EOF_$(openssl rand -hex 8)"
+          echo "tag_message<<$DELIM" >> "$GITHUB_OUTPUT"
+          echo "$TAG_MESSAGE" >> "$GITHUB_OUTPUT"
+          echo "$DELIM" >> "$GITHUB_OUTPUT"
+          
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "date=$(date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+          
+          PREVIOUS_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          if [ -n "$PREVIOUS_TAG" ]; then
+            CHANGELOG=$(git log --pretty=format:"- %s" "$PREVIOUS_TAG..$VERSION")
           else
-            # 如果标签消息为空，获取最近的提交记录作为更新日志
-            # 如果不是标签，获取最近10条提交
             CHANGELOG=$(git log --pretty=format:"- %s" -n 10)
           fi
           
-          echo "changelog<<EOF" >> $GITHUB_OUTPUT
-          echo "$CHANGELOG" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          DELIM="EOF_$(openssl rand -hex 8)"
+          echo "changelog<<$DELIM" >> "$GITHUB_OUTPUT"
+          echo "$CHANGELOG" >> "$GITHUB_OUTPUT"
+          echo "$DELIM" >> "$GITHUB_OUTPUT"
       
       - name: Download Windows Artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: OneDrive-Downloader-Windows.exe
           path: ./artifacts/windows
       
       - name: Download Linux Artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: OneDrive-Downloader-Linux
           path: ./artifacts/linux
       
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v3
         with:
           name: OneDrive下载器 ${{ steps.get_version.outputs.version }} (${{ steps.get_version.outputs.date }})
           tag_name: ${{ steps.get_version.outputs.version }}

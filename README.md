@@ -2,9 +2,9 @@
 
 ![GitHub release (latest by date)](https://img.shields.io/github/v/release/goukey/onedrive-downloader?style=flat-square)
 
-> ⚠️ **重要提示**：当前版本每次输入新的分享链接获取文件列表时，都需要重新打开软件，否则会提示获取不到链接。此问题正在修复中，敬请期待。
+![软件浅色主题截图](screenshots/main.png)
 
-![软件截图](screenshots/main.png)
+![软件深色主题截图](screenshots/dark.png)
 
 **专用于 OneDrive 个人版分享链接** 的批量下载工具。
 
@@ -17,12 +17,14 @@
 生成的下载文件直链，可以添加到任何下载工具使用。
 
 ## 功能特性
-- ✅ 支持OneDrive个人版分享链接解析
-- ✅ 自动生成直链并可推送到Aria2下载
-- ✅ 图形化界面操作（Windows/Linux）
-- ✅ 命令行版本同样支持批量操作
-- ✅ 多平台支持（Windows/Linux）
-- ✅ 自动保存Aria2配置
+- ✅ 支持 OneDrive 个人版**文件夹 / 单文件**分享链接解析（含新版 `1drv.ms` 链接）
+- ✅ 自动分页拉取（`@odata.nextLink`），并支持子文件夹递归列出与相对路径保留（避免同名文件冲突）
+- ✅ 自动生成直链并可推送到 Aria2 下载，支持自选路径导出直链
+- ✅ 现代卡片式 GUI（Windows/Linux），支持**浅色 / 深色 / 跟随系统**主题与双套高清图标联动切换
+- ✅ 异步解析与推送不卡顿，内置 **Aria2 连接测试**、**文件名实时筛选**、**选中数量与总大小统计**、进度条与时间戳日志
+- ✅ 批量推送部分失败时保留失败项勾选，方便直接重试
+- ✅ 命令行版本同样支持批量操作（仅导出直链时无需配置 Aria2）
+- ✅ 自动保存并回填 Aria2 配置（密码掩码显示，Linux 下配置权限 `0600`）
 - ✅ 智能错误提示和故障诊断
 
 ## 使用方法
@@ -77,15 +79,20 @@ A: 下载 `.desktop` 文件，修改其中的路径后放置在 `~/.local/share/
 ## 注意事项
 - 首次使用需要配置Aria2的RPC地址和密码
 - 获取的文件直链有效期为1小时，超时需要重新运行程序获取
+- 支持同一会话内连续解析多个分享链接（无需重启软件）
+- 支持子文件夹递归列出与自动分页（`@odata.nextLink`），不再受单目录 100 项限制
+- 不同子目录下的同名文件会保留相对路径（如 `sub/file.zip`），避免推送到 Aria2 时互相覆盖
 - ⚠️ **xxx.sharepoint.com 形式的分享链接推荐使用** [OneDriveShareLinkPushAria2](https://github.com/gaowanliang/OneDriveShareLinkPushAria2)
 
 ## 环境要求
 - Windows用户：Windows 7/8/10/11
-- Linux用户：Python 3.6+，支持图形界面的桌面环境
+- Linux用户：命令行版 Python 3.6+，图形界面版（PyQt6）Python 3.8+，支持图形界面的桌面环境
 - Aria2 (需要开启RPC)
 
-## 许可证
-MIT License
+## 运行测试
+```bash
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
+```
 
 ## 致谢
 代码参考了 [OneDriveShareLinkPushAria2](https://github.com/gaowanliang/OneDriveShareLinkPushAria2) [@gaowanliang](https://github.com/gaowanliang)
@@ -97,4 +104,4 @@ MIT License
 - 更新相关文档
 
 ## 开源协议
-MIT License 
+MIT License
