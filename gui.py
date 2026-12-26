@@ -78,10 +78,7 @@ def _get_app_icon(theme="auto"):
     candidates = [
         base_dir / "assets" / resolved / filename,
         base_dir / "assets" / resolved / "icon-256.png",
-        base_dir / "assets" / filename,
-        base_dir / "assets" / "icon-256.png",
         Path("assets") / resolved / filename,
-        Path("assets") / filename,
     ]
     for path in candidates:
         if path.exists():
@@ -94,15 +91,11 @@ def _get_app_icon(theme="auto"):
 def _get_brand_pixmap(theme="auto", size=40):
     resolved = _resolve_icon_theme(theme)
     base_dir = Path(__file__).resolve().parent
-    candidates = [
-        base_dir / "assets" / resolved / "icon-128.png",
-        base_dir / "assets" / "icon-128.png",
-    ]
-    for path in candidates:
-        if path.exists():
-            icon = QIcon(str(path))
-            if not icon.isNull():
-                return icon.pixmap(size, size)
+    path = base_dir / "assets" / resolved / "icon-128.png"
+    if path.exists():
+        icon = QIcon(str(path))
+        if not icon.isNull():
+            return icon.pixmap(size, size)
     return None
 
 
