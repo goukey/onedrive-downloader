@@ -2,7 +2,9 @@
 
 ![GitHub release (latest by date)](https://img.shields.io/github/v/release/goukey/onedrive-downloader?style=flat-square)
 
-![软件截图](screenshots/main.png)
+![软件浅色主题截图](screenshots/main.png)
+
+![软件深色主题截图](screenshots/dark.png)
 
 **专用于 OneDrive 个人版分享链接** 的批量下载工具。
 
@@ -18,7 +20,9 @@
 - ✅ 支持 OneDrive 个人版**文件夹 / 单文件**分享链接解析（含新版 `1drv.ms` 链接）
 - ✅ 自动分页拉取（`@odata.nextLink`），并支持子文件夹递归列出与相对路径保留（避免同名文件冲突）
 - ✅ 自动生成直链并可推送到 Aria2 下载，支持自选路径导出直链
-- ✅ 图形化界面操作（Windows/Linux），异步解析与推送不卡顿，失败项保留勾选便于重试
+- ✅ 现代卡片式 GUI（Windows/Linux），支持**浅色 / 深色 / 跟随系统**主题与双套高清图标联动切换
+- ✅ 异步解析与推送不卡顿，内置 **Aria2 连接测试**、**文件名实时筛选**、**选中数量与总大小统计**、进度条与时间戳日志
+- ✅ 批量推送部分失败时保留失败项勾选，方便直接重试
 - ✅ 命令行版本同样支持批量操作（仅导出直链时无需配置 Aria2）
 - ✅ 自动保存并回填 Aria2 配置（密码掩码显示，Linux 下配置权限 `0600`）
 - ✅ 智能错误提示和故障诊断
