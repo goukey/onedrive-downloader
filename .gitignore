@@ -3,23 +3,31 @@
 tmp.json
 result.txt
 aria2_config.json
+直链.txt
 *.bak
+*.log
 
 # Python
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
+.coverage
 
-# IDE
+# IDE & OS
 .vscode/
 .idea/
+.DS_Store
+Thumbs.db
 
-# Nuitka构建文件
+# Nuitka / 打包构建文件
 build/
+dist/
 *.build/
 *.dist/
 *.onefile-build/
 nuitka-crash-report.xml
 
-# Python虚拟环境
-venv/ 
+# Python 虚拟环境
+venv/
+.venv/

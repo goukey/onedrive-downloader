@@ -15,12 +15,12 @@
 生成的下载文件直链，可以添加到任何下载工具使用。
 
 ## 功能特性
-- ✅ 支持OneDrive个人版分享链接解析
-- ✅ 自动生成直链并可推送到Aria2下载
-- ✅ 图形化界面操作（Windows/Linux）
-- ✅ 命令行版本同样支持批量操作
-- ✅ 多平台支持（Windows/Linux）
-- ✅ 自动保存Aria2配置
+- ✅ 支持 OneDrive 个人版**文件夹 / 单文件**分享链接解析（含新版 `1drv.ms` 链接）
+- ✅ 自动分页拉取（`@odata.nextLink`），并支持子文件夹递归列出与相对路径保留（避免同名文件冲突）
+- ✅ 自动生成直链并可推送到 Aria2 下载，支持自选路径导出直链
+- ✅ 图形化界面操作（Windows/Linux），异步解析与推送不卡顿，失败项保留勾选便于重试
+- ✅ 命令行版本同样支持批量操作（仅导出直链时无需配置 Aria2）
+- ✅ 自动保存并回填 Aria2 配置（密码掩码显示，Linux 下配置权限 `0600`）
 - ✅ 智能错误提示和故障诊断
 
 ## 使用方法
@@ -76,7 +76,8 @@ A: 下载 `.desktop` 文件，修改其中的路径后放置在 `~/.local/share/
 - 首次使用需要配置Aria2的RPC地址和密码
 - 获取的文件直链有效期为1小时，超时需要重新运行程序获取
 - 支持同一会话内连续解析多个分享链接（无需重启软件）
-- 支持子文件夹递归列出；单目录默认最多拉取 100 项（`$top=100`）
+- 支持子文件夹递归列出与自动分页（`@odata.nextLink`），不再受单目录 100 项限制
+- 不同子目录下的同名文件会保留相对路径（如 `sub/file.zip`），避免推送到 Aria2 时互相覆盖
 - ⚠️ **xxx.sharepoint.com 形式的分享链接推荐使用** [OneDriveShareLinkPushAria2](https://github.com/gaowanliang/OneDriveShareLinkPushAria2)
 
 ## 环境要求
@@ -84,8 +85,10 @@ A: 下载 `.desktop` 文件，修改其中的路径后放置在 `~/.local/share/
 - Linux用户：命令行版 Python 3.6+，图形界面版（PyQt6）Python 3.8+，支持图形界面的桌面环境
 - Aria2 (需要开启RPC)
 
-## 许可证
-MIT License
+## 运行测试
+```bash
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
+```
 
 ## 致谢
 代码参考了 [OneDriveShareLinkPushAria2](https://github.com/gaowanliang/OneDriveShareLinkPushAria2) [@gaowanliang](https://github.com/gaowanliang)
@@ -97,4 +100,4 @@ MIT License
 - 更新相关文档
 
 ## 开源协议
-MIT License 
+MIT License
