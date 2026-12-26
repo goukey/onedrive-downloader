@@ -99,54 +99,35 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
       
       - name: Get Version and Changelog
         id: get_version
         run: |
-          if [[ $GITHUB_REF == refs/tags/* ]]; then
-            # 从标签获取版本
-            VERSION=${GITHUB_REF#refs/tags/}
-            
-            # 确保获取完整的标签历史
-            git fetch --tags --force
-            
-            # 获取标签消息 (使用更可靠的方法)
-            TAG_MESSAGE=$(git tag -n100 --format='%(contents)' $VERSION)
-            
-            echo "tag_message<<EOF" >> $GITHUB_OUTPUT
-            echo "$TAG_MESSAGE" >> $GITHUB_OUTPUT
-            echo "EOF" >> $GITHUB_OUTPUT
-            
-            # 调试输出
-            echo "获取到的标签消息:"
-            echo "$TAG_MESSAGE"
-          else
-            # 从 version.py 获取版本
-            VERSION=$(python -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('version.py').read()).group(1))")
-            VERSION="v$VERSION"
-          fi
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "date=$(date +'%Y-%m-%d')" >> $GITHUB_OUTPUT
+          VERSION=${GITHUB_REF#refs/tags/}
+          git fetch --tags --force
           
-          # 始终生成提交记录作为备用更新日志
-          if [[ $GITHUB_REF == refs/tags/* ]]; then
-            # 如果是标签，获取上一个标签到当前标签的提交
-            PREVIOUS_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-            if [ -n "$PREVIOUS_TAG" ]; then
-              CHANGELOG=$(git log --pretty=format:"- %s" $PREVIOUS_TAG..$VERSION)
-            else
-              # 如果没有上一个标签，获取最近10条提交
-              CHANGELOG=$(git log --pretty=format:"- %s" -n 10)
-            fi
+          TAG_MESSAGE=$(git tag -n100 --format='%(contents)' "$VERSION")
+          DELIM="EOF_$(openssl rand -hex 8)"
+          echo "tag_message<<$DELIM" >> "$GITHUB_OUTPUT"
+          echo "$TAG_MESSAGE" >> "$GITHUB_OUTPUT"
+          echo "$DELIM" >> "$GITHUB_OUTPUT"
+          
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "date=$(date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+          
+          PREVIOUS_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          if [ -n "$PREVIOUS_TAG" ]; then
+            CHANGELOG=$(git log --pretty=format:"- %s" "$PREVIOUS_TAG..$VERSION")
           else
-            # 如果标签消息为空，获取最近的提交记录作为更新日志
-            # 如果不是标签，获取最近10条提交
             CHANGELOG=$(git log --pretty=format:"- %s" -n 10)
           fi
           
-          echo "changelog<<EOF" >> $GITHUB_OUTPUT
-          echo "$CHANGELOG" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          DELIM="EOF_$(openssl rand -hex 8)"
+          echo "changelog<<$DELIM" >> "$GITHUB_OUTPUT"
+          echo "$CHANGELOG" >> "$GITHUB_OUTPUT"
+          echo "$DELIM" >> "$GITHUB_OUTPUT"
       
       - name: Download Windows Artifact
         uses: actions/download-artifact@v4

@@ -81,7 +81,7 @@ A: 下载 `.desktop` 文件，修改其中的路径后放置在 `~/.local/share/
 
 ## 环境要求
 - Windows用户：Windows 7/8/10/11
-- Linux用户：Python 3.6+，支持图形界面的桌面环境
+- Linux用户：命令行版 Python 3.6+，图形界面版（PyQt6）Python 3.8+，支持图形界面的桌面环境
 - Aria2 (需要开启RPC)
 
 ## 许可证

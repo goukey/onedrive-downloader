@@ -4,7 +4,6 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
                             QHeaderView)
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 import sys
-import json
 import os
 from pathlib import Path
 import ctypes
@@ -84,6 +83,13 @@ class TextRedirector:
             self._text_func(self._buffer.strip())
             self._buffer = ""
 
+    def isatty(self):
+        return False
+
+    @property
+    def encoding(self):
+        return "utf-8"
+
     def __del__(self):
         # 恢复原始输出
         sys.stdout = self._original_stdout
@@ -91,9 +97,6 @@ class TextRedirector:
 
 # 定义缓存目录（在程序运行目录下）
 CACHE_DIR = Path('.onedrive_downloader')
-CONFIG_PATH = CACHE_DIR / 'aria2_config.json'
-TEMP_JSON_PATH = CACHE_DIR / 'tmp.json'
-RESULT_PATH = CACHE_DIR / 'result.txt'
 
 def hide_directory(path):
     """设置文件夹为隐藏属性"""
@@ -237,27 +240,6 @@ class MainWindow(QMainWindow):
                 color: #666666;
             }
         """
-        download_button_style = """
-            QPushButton {
-                background-color: #d42828;
-                color: white;
-                border: none;
-                padding: 8px 20px;
-                border-radius: 3px;
-                font-weight: bold;
-                min-width: 120px;
-            }
-            QPushButton:hover {
-                background-color: #be2020;
-            }
-            QPushButton:pressed {
-                background-color: #9e1a1a;
-            }
-            QPushButton:disabled {
-                background-color: #cccccc;
-                color: #666666;
-            }
-        """
         self.get_files_btn.setStyleSheet(button_style)
         self.get_files_btn.clicked.connect(self.get_file_list)
         self.get_files_btn.setEnabled(False)
@@ -277,6 +259,7 @@ class MainWindow(QMainWindow):
         self.rpc_input.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.rpc_input.customContextMenuRequested.connect(self.show_context_menu)
         self.secret_input = QLineEdit()
+        self.secret_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.secret_input.setPlaceholderText("RPC密码")
         self.secret_input.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.secret_input.customContextMenuRequested.connect(self.show_context_menu)
@@ -414,12 +397,13 @@ class MainWindow(QMainWindow):
         """加载aria2配置"""
         config = load_config()
         if config:
+            secret_display = '***（已设置）' if config.get("secret") else '（空）'
             reply = QMessageBox.question(
                 self,
                 '加载配置',
                 '检测到已保存的aria2配置：\n'
                 f'RPC地址: {config.get("rpc", "")}\n'
-                f'RPC密码: {config.get("secret", "")}\n\n'
+                f'RPC密码: {secret_display}\n\n'
                 '是否使用该配置？',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             )
@@ -632,14 +616,18 @@ class MainWindow(QMainWindow):
         actions = {
             'undo': menu.addAction('撤销'),
             'redo': menu.addAction('重做'),
-            None: menu.addSeparator(),  # 第一个分隔线
+        }
+        menu.addSeparator()
+        actions.update({
             'cut': menu.addAction('剪切'),
             'copy': menu.addAction('复制'),
             'paste': menu.addAction('粘贴'),
-            None: menu.addSeparator(),  # 第二个分隔线
+        })
+        menu.addSeparator()
+        actions.update({
             'delete': menu.addAction('删除'),
-            'select_all': menu.addAction('全选')
-        }
+            'select_all': menu.addAction('全选'),
+        })
         
         # 设置动作快捷键
         actions['undo'].setShortcut('Ctrl+Z')
@@ -678,9 +666,9 @@ class MainWindow(QMainWindow):
         # 创建标准动作
         actions = {
             'copy': menu.addAction('复制'),
-            None: menu.addSeparator(),
-            'select_all': menu.addAction('全选')
         }
+        menu.addSeparator()
+        actions['select_all'] = menu.addAction('全选')
         
         # 设置动作快捷键
         actions['copy'].setShortcut('Ctrl+C')

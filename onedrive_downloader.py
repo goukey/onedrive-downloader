@@ -1,13 +1,15 @@
 import json
-import os
+import logging
 import sys
 import io
 import urllib.parse
-from pprint import pprint
+from pprint import pformat
 from pathlib import Path
 
 import requests
 from requests.adapters import HTTPAdapter, Retry
+
+logger = logging.getLogger(__name__)
 
 # 仅在作为脚本直接运行时包装 stdout，避免 import 时影响 GUI
 if __name__ == "__main__" and hasattr(sys.stdout, "buffer"):
@@ -42,8 +44,6 @@ header = BASE_HEADERS
 
 CACHE_DIR = Path(".onedrive_downloader")
 TEMP_JSON_PATH = CACHE_DIR / "tmp.json"
-
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 APP_UUID = "5cbed6ac-a083-4e14-b191-b4ba07653de2"
 DEVICE_CODE = "5c872a7a-0906-4ccc-a157-2b003598569f"
@@ -175,24 +175,23 @@ def _list_folder_children(req, auth_data, drives, item_path, post_data, layers=0
             return collected_files
 
         if "value" not in response_data:
-            print("无法解析文件列表，响应结构异常:")
-            pprint(response_data)
+            logger.warning("无法解析文件列表，响应结构异常: %s", pformat(response_data))
             return collected_files
 
         files_data = response_data["value"]
-        print(f"当前层级 {layers} 获取到 {len(files_data)} 个项目")
+        logger.debug("当前层级 %d 获取到 %d 个项目", layers, len(files_data))
 
         for item in files_data:
             name = item.get("name")
             if "folder" in item:
-                print("\t" * layers, "文件夹:", name)
+                logger.debug("%s文件夹: %s", "\t" * layers, name)
                 item_id = item.get("id")
                 if item_id:
                     child_path = f"{item_id}/"
                 elif name:
                     child_path = f"{item_path}{name}/"
                 else:
-                    print("\t" * layers, "跳过无名称且无 ID 的子文件夹")
+                    logger.debug("%s跳过无名称且无 ID 的子文件夹", "\t" * layers)
                     continue
                 sub_files = _list_folder_children(
                     req, auth_data, drives, child_path, post_data, layers + 1
@@ -201,7 +200,7 @@ def _list_folder_children(req, auth_data, drives, item_path, post_data, layers=0
             else:
                 raw_url = _download_url(item)
                 if not raw_url:
-                    print("\t" * layers, f"跳过无直链文件: {name}")
+                    logger.debug("%s跳过无直链文件: %s", "\t" * layers, name)
                     continue
                 collected_files.append(
                     {
@@ -210,7 +209,7 @@ def _list_folder_children(req, auth_data, drives, item_path, post_data, layers=0
                         "raw_url": raw_url,
                     }
                 )
-                print("\t" * layers, f"文件[{file_count + 1}]: {name}")
+                logger.debug("%s文件[%d]: %s", "\t" * layers, file_count + 1, name)
                 file_count += 1
 
         next_url = response_data.get("@odata.nextLink")
@@ -228,7 +227,7 @@ def getFiles(originalPath, req=None, layers=0, _id=0):
     reqf = req.get(originalPath, headers=dict(BASE_HEADERS), timeout=REQUEST_TIMEOUT)
     reqf.raise_for_status()
     redirectURL = reqf.url
-    print(f"跳转地址: {redirectURL}")
+    logger.debug("跳转地址: %s", redirectURL)
 
     redeem = _extract_redeem(redirectURL)
 

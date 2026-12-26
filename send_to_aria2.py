@@ -1,14 +1,11 @@
 import os
 import json
 import requests
-from urllib.parse import urlparse
-import sys
 from pathlib import Path
 
 # 定义缓存目录（在程序运行目录下）
 CACHE_DIR = Path('.onedrive_downloader')
 CONFIG_FILE = CACHE_DIR / 'aria2_config.json'
-INPUT_FILE = CACHE_DIR / 'result.txt'
 TEMP_JSON_PATH = CACHE_DIR / 'tmp.json'
 
 def load_config():
@@ -36,15 +33,21 @@ def save_config(config):
     
     with CONFIG_FILE.open('w', encoding='utf-8') as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
+    if os.name == 'posix':
+        try:
+            os.chmod(CONFIG_FILE, 0o600)
+        except OSError:
+            pass
 
 def get_aria2_config():
     """获取配置信息"""
     saved_config = load_config()
     
     if saved_config:
+        secret_display = '***（已设置）' if saved_config.get('secret') else '（空）'
         print(f"\n当前Aria2配置：")
-        print(f"RPC地址: {saved_config['rpc']}")
-        print(f"RPC密码: {saved_config['secret']}")
+        print(f"RPC地址: {saved_config.get('rpc', '')}")
+        print(f"RPC密码: {secret_display}")
         if input("是否使用当前配置？(y/n, 默认y): ").lower() in ('', 'y'):
             return saved_config
     
@@ -75,19 +78,6 @@ def get_aria2_config():
         print(f"Aria2配置已保存至 {CONFIG_FILE}")
     
     return config
-
-def read_download_list():
-    """正确解析两行一条的记录"""
-    try:
-        with open('result.txt', 'r', encoding='utf-8') as f:
-            lines = f.readlines()
-            
-        # 每两行为一个条目（文件名+URL）
-        return [(lines[i].strip(), lines[i+1].strip()) 
-               for i in range(0, len(lines), 2)]
-    except Exception as e:
-        print(f"读取下载列表失败: {str(e)}")
-        return []
 
 def parse_downloads():
     """解析下载列表"""
