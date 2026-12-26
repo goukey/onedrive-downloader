@@ -3,6 +3,7 @@ from pathlib import Path
 
 CACHE_DIR = Path(".onedrive_downloader")
 CONFIG_FILE = CACHE_DIR / "aria2_config.json"
+UI_CONFIG_FILE = CACHE_DIR / "ui_config.json"
 TEMP_JSON_PATH = CACHE_DIR / "tmp.json"
 RESULT_PATH = CACHE_DIR / "result.txt"
 

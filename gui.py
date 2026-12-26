@@ -1,27 +1,69 @@
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                             QHBoxLayout, QLineEdit, QPushButton, QTextEdit, 
                             QLabel, QTableWidget, QTableWidgetItem, QCheckBox, QMenu, QMessageBox,
-                            QHeaderView, QFileDialog)
+                            QHeaderView, QFileDialog, QComboBox)
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QIcon
+import json
 import sys
 import os
 import threading
 import ctypes
 from pathlib import Path
 import onedrive_downloader
-from paths import CACHE_DIR, hide_directory
+from paths import CACHE_DIR, UI_CONFIG_FILE, hide_directory
 from send_to_aria2 import send_to_aria2, load_config, save_config, validate_rpc_url
 from version import __version__
 
 
-def _get_app_icon():
-    """加载应用图标，兼容源码运行与 Nuitka 单文件打包。"""
+def _load_ui_config():
+    """读取界面偏好设置，异常时返回空字典。"""
+    if UI_CONFIG_FILE.exists():
+        try:
+            with UI_CONFIG_FILE.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except (json.JSONDecodeError, OSError):
+            pass
+    return {}
+
+
+def _save_ui_config(config):
+    """保存界面偏好设置。"""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    with UI_CONFIG_FILE.open("w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
+
+
+def _resolve_icon_theme(theme="auto"):
+    """将 auto/dark/light 解析为实际使用的图标目录名。"""
+    if theme in ("dark", "light"):
+        return theme
+    app = QApplication.instance()
+    if app is not None and hasattr(app, "styleHints"):
+        hints = app.styleHints()
+        if hasattr(hints, "colorScheme"):
+            scheme = hints.colorScheme()
+            if scheme == Qt.ColorScheme.Light:
+                return "light"
+            if scheme == Qt.ColorScheme.Dark:
+                return "dark"
+    return "dark"
+
+
+def _get_app_icon(theme="auto"):
+    """加载指定主题的应用图标，兼容源码运行与 Nuitka 单文件打包。"""
+    resolved = _resolve_icon_theme(theme)
+    filename = "icon.ico" if os.name == "nt" else "icon-256.png"
     base_dir = Path(__file__).resolve().parent
     candidates = [
-        base_dir / "assets" / ("icon.ico" if os.name == "nt" else "icon-256.png"),
+        base_dir / "assets" / resolved / filename,
+        base_dir / "assets" / resolved / "icon-256.png",
+        base_dir / "assets" / filename,
         base_dir / "assets" / "icon-256.png",
-        Path("assets") / ("icon.ico" if os.name == "nt" else "icon-256.png"),
+        Path("assets") / resolved / filename,
+        Path("assets") / filename,
     ]
     for path in candidates:
         if path.exists():
@@ -156,9 +198,9 @@ class MainWindow(QMainWindow):
         # 设置缓存目录为隐藏
         hide_directory(CACHE_DIR)
         self.setWindowTitle(f"OneDrive个人版下载器 {self.version}")
-        icon = _get_app_icon()
-        if icon is not None:
-            self.setWindowIcon(icon)
+        self._ui_config = _load_ui_config()
+        self._icon_theme = self._ui_config.get("icon_theme", "auto")
+        self._apply_icon_theme(self._icon_theme, save=False)
         self.setMinimumSize(900, 700)
         
         # 设置全局字体
@@ -392,7 +434,22 @@ class MainWindow(QMainWindow):
         status_font.setPointSize(10)
         self.status_text.setFont(status_font)
         
-        # 添加版本号标签
+        # 添加图标主题切换与版本号标签
+        side_layout = QVBoxLayout()
+        side_layout.addStretch()
+
+        theme_label = QLabel("图标主题")
+        theme_label.setStyleSheet("color: #666666; font-size: 9pt;")
+        theme_label.setAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self.icon_theme_combo = QComboBox()
+        self.icon_theme_combo.addItem("跟随系统", "auto")
+        self.icon_theme_combo.addItem("深色图标", "dark")
+        self.icon_theme_combo.addItem("浅色图标", "light")
+        idx = self.icon_theme_combo.findData(self._icon_theme)
+        self.icon_theme_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.icon_theme_combo.currentIndexChanged.connect(self._on_icon_theme_changed)
+
         version_label = QLabel(f"版本 {self.version}")
         version_label.setStyleSheet("""
             QLabel {
@@ -401,9 +458,13 @@ class MainWindow(QMainWindow):
             }
         """)
         version_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
+
+        side_layout.addWidget(theme_label)
+        side_layout.addWidget(self.icon_theme_combo)
+        side_layout.addWidget(version_label)
         
         status_layout.addWidget(self.status_text)
-        status_layout.addWidget(version_label)
+        status_layout.addLayout(side_layout)
         layout.addLayout(status_layout)
         
         # 加载aria2配置
@@ -417,6 +478,26 @@ class MainWindow(QMainWindow):
             '<p class="highlight">• https://1drv.ms/*</p>'
         )
     
+    def _apply_icon_theme(self, theme, save=True):
+        """切换窗口与应用图标主题，可选持久化。"""
+        self._icon_theme = theme if theme in ("auto", "dark", "light") else "auto"
+        icon = _get_app_icon(self._icon_theme)
+        if icon is not None:
+            self.setWindowIcon(icon)
+            app = QApplication.instance()
+            if app is not None:
+                app.setWindowIcon(icon)
+        if save:
+            self._ui_config["icon_theme"] = self._icon_theme
+            _save_ui_config(self._ui_config)
+
+    def _on_icon_theme_changed(self):
+        theme = self.icon_theme_combo.currentData()
+        self._apply_icon_theme(theme, save=True)
+        resolved = _resolve_icon_theme(theme)
+        label = "深色" if resolved == "dark" else "浅色"
+        self.append_status(f"已切换为{label}图标主题")
+
     def load_aria2_config(self):
         """自动回填已保存的 aria2 配置，不打扰用户弹窗。"""
         config = load_config()
@@ -783,7 +864,8 @@ def main():
         except Exception:
             pass
     app = QApplication(sys.argv)
-    icon = _get_app_icon()
+    ui_config = _load_ui_config()
+    icon = _get_app_icon(ui_config.get("icon_theme", "auto"))
     if icon is not None:
         app.setWindowIcon(icon)
     # 设置中文本地化

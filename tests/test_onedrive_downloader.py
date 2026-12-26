@@ -296,6 +296,23 @@ class TestGui(unittest.TestCase):
             fake_worker.requestInterruption.assert_called_once()
             fake_worker.wait.assert_called_once_with(5000)
 
+    def test_icon_theme_switching_and_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "ui_config.json"
+            with mock.patch.object(self.gui, "CACHE_DIR", Path(tmp)), mock.patch.object(
+                self.gui, "UI_CONFIG_FILE", cfg
+            ), mock.patch.object(self.gui, "load_config", return_value=None):
+                win = self.gui.MainWindow()
+                try:
+                    self.assertIsNotNone(self.gui._get_app_icon("dark"))
+                    self.assertIsNotNone(self.gui._get_app_icon("light"))
+                    idx_light = win.icon_theme_combo.findData("light")
+                    win.icon_theme_combo.setCurrentIndex(idx_light)
+                    saved = json.loads(cfg.read_text(encoding="utf-8"))
+                    self.assertEqual(saved["icon_theme"], "light")
+                finally:
+                    win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

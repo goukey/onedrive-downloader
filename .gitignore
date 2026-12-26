@@ -3,6 +3,7 @@
 tmp.json
 result.txt
 aria2_config.json
+ui_config.json
 直链.txt
 *.bak
 *.log
