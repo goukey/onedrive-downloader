@@ -60,7 +60,7 @@ jobs:
           --enable-plugin=pyqt6 `
           --include-package-data=certifi `
           --include-data-dir=assets=assets `
-          --windows-icon-from-ico=assets/dark/icon.ico `
+          --windows-icon-from-ico=assets/light/icon.ico `
           --follow-imports `
           --output-dir=build `
           --output-filename="OneDrive-Downloader-Windows.exe" `
@@ -102,7 +102,7 @@ jobs:
           --enable-plugin=pyqt6 \
           --include-package-data=certifi \
           --include-data-dir=assets=assets \
-          --linux-icon=assets/dark/icon-256.png \
+          --linux-icon=assets/light/icon-256.png \
           --include-package=requests \
           --follow-imports \
           --output-dir=build \
