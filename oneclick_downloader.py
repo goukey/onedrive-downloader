@@ -1,30 +1,16 @@
 import os
 import sys
-from pathlib import Path
 
 import onedrive_downloader
 from get_urls_only import main as get_urls
+from paths import CACHE_DIR, hide_directory
 from send_to_aria2 import main as send_to_aria2
-
-# 统一使用与核心模块相同的缓存目录
-CACHE_DIR = Path(".onedrive_downloader")
 
 
 def ensure_cache_dir():
     """确保缓存目录存在"""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    if os.name == "nt":
-        try:
-            import ctypes
-
-            FILE_ATTRIBUTE_HIDDEN = 0x02
-            ret = ctypes.windll.kernel32.SetFileAttributesW(
-                str(CACHE_DIR), FILE_ATTRIBUTE_HIDDEN
-            )
-            if not ret:
-                print(f"设置隐藏属性失败: {ctypes.get_last_error()}")
-        except Exception as e:
-            print(f"设置隐藏属性时出错: {e}")
+    hide_directory(CACHE_DIR)
 
 
 def main():

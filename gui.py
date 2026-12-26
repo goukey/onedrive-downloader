@@ -1,13 +1,13 @@
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                             QHBoxLayout, QLineEdit, QPushButton, QTextEdit, 
                             QLabel, QTableWidget, QTableWidgetItem, QCheckBox, QMenu, QMessageBox,
-                            QHeaderView)
+                            QHeaderView, QFileDialog)
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 import sys
 import os
-from pathlib import Path
-import ctypes
+import threading
 import onedrive_downloader
+from paths import CACHE_DIR, hide_directory
 from send_to_aria2 import send_to_aria2, load_config, save_config, validate_rpc_url
 from version import __version__
 
@@ -48,7 +48,11 @@ class PushAria2Worker(QThread):
         fail = 0
         abort_reason = ""
         for row, item in self.tasks:
-            result = send_to_aria2(item["name"], item["raw_url"], self.config)
+            if self.isInterruptionRequested():
+                abort_reason = "已取消"
+                break
+            out_name = item.get("rel_path") or item["name"]
+            result = send_to_aria2(out_name, item["raw_url"], self.config)
             if "result" in result:
                 gid = str(result["result"])
                 self.item_result.emit(row, True, gid)
@@ -68,20 +72,23 @@ class TextRedirector:
     def __init__(self, text_func, original_stdout, original_stderr):
         self._text_func = text_func
         self._buffer = ""
+        self._lock = threading.Lock()
         self._original_stdout = original_stdout
         self._original_stderr = original_stderr
 
     def write(self, text):
-        self._buffer += text
-        while '\n' in self._buffer:
-            line, self._buffer = self._buffer.split('\n', 1)
-            if line.strip():  # 只处理非空行
-                self._text_func(line.strip())
+        with self._lock:
+            self._buffer += text
+            while '\n' in self._buffer:
+                line, self._buffer = self._buffer.split('\n', 1)
+                if line.strip():  # 只处理非空行
+                    self._text_func(line.strip())
 
     def flush(self):
-        if self._buffer.strip():
-            self._text_func(self._buffer.strip())
-            self._buffer = ""
+        with self._lock:
+            if self._buffer.strip():
+                self._text_func(self._buffer.strip())
+                self._buffer = ""
 
     def isatty(self):
         return False
@@ -90,25 +97,14 @@ class TextRedirector:
     def encoding(self):
         return "utf-8"
 
+    def restore(self):
+        if sys.stdout is self:
+            sys.stdout = self._original_stdout
+        if sys.stderr is self:
+            sys.stderr = self._original_stderr
+
     def __del__(self):
-        # 恢复原始输出
-        sys.stdout = self._original_stdout
-        sys.stderr = self._original_stderr
-
-# 定义缓存目录（在程序运行目录下）
-CACHE_DIR = Path('.onedrive_downloader')
-
-def hide_directory(path):
-    """设置文件夹为隐藏属性"""
-    if os.name == 'nt':  # Windows系统
-        try:
-            # 获取文件属性
-            FILE_ATTRIBUTE_HIDDEN = 0x02
-            ret = ctypes.windll.kernel32.SetFileAttributesW(str(path), FILE_ATTRIBUTE_HIDDEN)
-            if not ret:  # 返回0表示失败
-                print(f"设置隐藏属性失败: {ctypes.get_last_error()}")
-        except Exception as e:
-            print(f"设置隐藏属性时出错: {e}")
+        self.restore()
 
 class MainWindow(QMainWindow):
     log_signal = pyqtSignal(str)
@@ -116,16 +112,22 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.files_data = []
+        self._last_succeeded_rows = set()
         self._fetch_worker = None
         self._push_worker = None
         self.log_signal.connect(self.append_status)
 
         # 只在GUI模式下重定向输出（兼容 Windows 无控制台打包模式下 sys.stdout 为 None）
+        self._redirectors = []
         orig_stdout, orig_stderr = sys.stdout, sys.stderr
         if orig_stdout is None or not orig_stdout.isatty():
-            sys.stdout = TextRedirector(self.log_signal.emit, orig_stdout, orig_stderr)
+            r_out = TextRedirector(self.log_signal.emit, orig_stdout, orig_stderr)
+            sys.stdout = r_out
+            self._redirectors.append(r_out)
         if orig_stderr is None or not orig_stderr.isatty():
-            sys.stderr = TextRedirector(self.log_signal.emit, orig_stdout, orig_stderr)
+            r_err = TextRedirector(self.log_signal.emit, orig_stdout, orig_stderr)
+            sys.stderr = r_err
+            self._redirectors.append(r_err)
         
         # 使用version.py中定义的版本号
         self.version = f"v{__version__}"
@@ -394,27 +396,23 @@ class MainWindow(QMainWindow):
         )
     
     def load_aria2_config(self):
-        """加载aria2配置"""
+        """自动回填已保存的 aria2 配置，不打扰用户弹窗。"""
         config = load_config()
         if config:
-            secret_display = '***（已设置）' if config.get("secret") else '（空）'
-            reply = QMessageBox.question(
-                self,
-                '加载配置',
-                '检测到已保存的aria2配置：\n'
-                f'RPC地址: {config.get("rpc", "")}\n'
-                f'RPC密码: {secret_display}\n\n'
-                '是否使用该配置？',
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-            )
-            if reply == QMessageBox.StandardButton.Yes:
-                self.rpc_input.setText(config.get('rpc', ''))
-                self.secret_input.setText(config.get('secret', ''))
+            self.rpc_input.setText(config.get('rpc', ''))
+            self.secret_input.setText(config.get('secret', ''))
+            self.append_status("已自动加载已保存的 Aria2 配置")
+
+    @staticmethod
+    def _is_valid_share_link(text):
+        text = text.strip()
+        prefix = "https://1drv.ms/"
+        return text.startswith(prefix) and len(text) > len(prefix)
     
     def _set_busy(self, busy):
         """切换任务执行期间的按钮禁用状态，避免重复触发。"""
         self.get_files_btn.setEnabled(
-            (not busy) and self.link_input.text().strip().startswith("https://1drv.ms/")
+            (not busy) and self._is_valid_share_link(self.link_input.text())
         )
         self.link_input.setEnabled(not busy)
         if busy:
@@ -462,7 +460,7 @@ class MainWindow(QMainWindow):
             chk.toggled.connect(self.on_checkbox_changed)
             self.file_table.setCellWidget(i, 0, chk)
 
-            self.file_table.setItem(i, 1, QTableWidgetItem(item.get("name", "unnamed")))
+            self.file_table.setItem(i, 1, QTableWidgetItem(item.get("rel_path") or item.get("name", "unnamed")))
             size_mb = item.get("size", 0) / 1024 / 1024
             self.file_table.setItem(i, 2, QTableWidgetItem(f"{size_mb:.2f}MB"))
             self.file_table.setItem(i, 3, QTableWidgetItem("待处理"))
@@ -530,6 +528,7 @@ class MainWindow(QMainWindow):
             "secret": self.secret_input.text().strip(),
         }
         self._pending_config = config
+        self._last_succeeded_rows = set()
         self._set_busy(True)
         self.append_status(f"开始推送 {len(selected)} 个文件到 Aria2...")
 
@@ -540,6 +539,7 @@ class MainWindow(QMainWindow):
 
     def _on_push_item_result(self, row, success, message):
         if success:
+            self._last_succeeded_rows.add(row)
             self.file_table.setItem(row, 3, QTableWidgetItem(f"已推送 (GID: {message})"))
         else:
             self.file_table.setItem(row, 3, QTableWidgetItem(f"失败: {message}"))
@@ -570,8 +570,9 @@ class MainWindow(QMainWindow):
                     save_config(config)
                     self.append_status("aria2配置已保存")
 
+            # 仅取消勾选已成功推送的行，保留失败行方便直接重试
             self.is_batch_updating = True
-            for i in range(self.file_table.rowCount()):
+            for i in self._last_succeeded_rows:
                 chk = self.file_table.cellWidget(i, 0)
                 if isinstance(chk, QCheckBox):
                     chk.setChecked(False)
@@ -594,7 +595,7 @@ class MainWindow(QMainWindow):
     def validate_link(self, text):
         """验证输入的链接格式（仅更新提示标签，不清空状态日志）。"""
         text = text.strip()
-        is_valid = text.startswith('https://1drv.ms/')
+        is_valid = self._is_valid_share_link(text)
         self.get_files_btn.setEnabled(is_valid)
         
         if not text:
@@ -608,10 +609,13 @@ class MainWindow(QMainWindow):
             self.link_hint_label.setStyleSheet("color: #107c41; font-size: 9pt; padding-left: 65px;")
     
     def closeEvent(self, event):
-        """关闭窗口时等待后台线程结束，避免销毁运行中的 QThread。"""
+        """关闭窗口时请求中断并等待后台线程结束，并恢复标准输出。"""
         for worker in (self._fetch_worker, self._push_worker):
             if worker is not None and worker.isRunning():
-                worker.wait(3000)
+                worker.requestInterruption()
+                worker.wait(5000)
+        for redirector in self._redirectors:
+            redirector.restore()
         super().closeEvent(event)
 
     def show_context_menu(self, pos):
@@ -706,10 +710,19 @@ class MainWindow(QMainWindow):
                 self.append_status("请先选择要导出的文件")
                 return
             
-            # 导出直链到文件
-            with open('直链.txt', 'w', encoding='utf-8') as f:
+            save_path, _ = QFileDialog.getSaveFileName(
+                self,
+                "导出直链",
+                os.path.abspath("直链.txt"),
+                "文本文件 (*.txt);;所有文件 (*)",
+            )
+            if not save_path:
+                return
+
+            # 导出直链到用户选择的路径
+            with open(save_path, 'w', encoding='utf-8') as f:
                 for item in selected:
-                    name = item['name'].strip()
+                    name = (item.get('rel_path') or item['name']).strip()
                     url = item['raw_url'].strip()
                     size_mb = item['size'] / 1024 / 1024
                     f.write(f"文件名：{name}\n")
@@ -721,12 +734,11 @@ class MainWindow(QMainWindow):
             msg = QMessageBox(self)
             msg.setIcon(QMessageBox.Icon.Information)
             msg.setWindowTitle("导出成功")
-            msg.setText("直链已导出到软件目录下的'直链.txt'文件中")
+            msg.setText(f"直链已导出到：{save_path}")
             msg.setInformativeText("请注意：直链有效期为1小时，超时后需要重新获取！")
-            msg.setDetailedText(f"保存位置：{os.path.abspath('直链.txt')}")
             msg.exec()
             
-            self.append_status(f"已导出 {len(selected)} 个文件的直链")
+            self.append_status(f"已导出 {len(selected)} 个文件的直链到 {save_path}")
             
             # 导出成功后清空选择
             self.is_batch_updating = True

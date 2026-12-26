@@ -4,10 +4,11 @@ import sys
 import io
 import urllib.parse
 from pprint import pformat
-from pathlib import Path
 
 import requests
 from requests.adapters import HTTPAdapter, Retry
+
+from paths import CACHE_DIR, TEMP_JSON_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +42,6 @@ BASE_HEADERS = {
 
 # 兼容旧代码中的 header 名称（只读别名，请勿对其赋值修改内容）
 header = BASE_HEADERS
-
-CACHE_DIR = Path(".onedrive_downloader")
-TEMP_JSON_PATH = CACHE_DIR / "tmp.json"
 
 APP_UUID = "5cbed6ac-a083-4e14-b191-b4ba07653de2"
 DEVICE_CODE = "5c872a7a-0906-4ccc-a157-2b003598569f"
@@ -135,8 +133,8 @@ def _write_cache(files):
         json.dump(files, f, indent=4, ensure_ascii=False)
 
 
-def _list_folder_children(req, auth_data, drives, item_path, post_data, layers=0):
-    """使用同一份 authData/drives 递归列出目录（含 @odata.nextLink 分页）。"""
+def _list_folder_children(req, auth_data, drives, item_path, post_data, layers=0, rel_dir=""):
+    """使用同一份 authData/drives 递归列出目录（含 @odata.nextLink 分页与相对路径）。"""
     encoded_folder = urllib.parse.quote(item_path, safe="/!:")
     next_url = (
         "https://my.microsoftpersonalcontent.com/_api/v2.0/drives/{}/items/{}children"
@@ -183,8 +181,9 @@ def _list_folder_children(req, auth_data, drives, item_path, post_data, layers=0
                 else:
                     logger.debug("%s跳过无名称且无 ID 的子文件夹", "\t" * layers)
                     continue
+                child_rel_dir = f"{rel_dir}{name}/" if name else rel_dir
                 sub_files = _list_folder_children(
-                    req, auth_data, drives, child_path, post_data, layers + 1
+                    req, auth_data, drives, child_path, post_data, layers + 1, child_rel_dir
                 )
                 collected_files.extend(sub_files)
             else:
@@ -192,14 +191,16 @@ def _list_folder_children(req, auth_data, drives, item_path, post_data, layers=0
                 if not raw_url:
                     logger.debug("%s跳过无直链文件: %s", "\t" * layers, name)
                     continue
+                file_name = name or "unnamed"
                 collected_files.append(
                     {
-                        "name": name or "unnamed",
+                        "name": file_name,
+                        "rel_path": f"{rel_dir}{file_name}",
                         "size": item.get("size", 0),
                         "raw_url": raw_url,
                     }
                 )
-                logger.debug("%s文件[%d]: %s", "\t" * layers, file_count + 1, name)
+                logger.debug("%s文件[%d]: %s", "\t" * layers, file_count + 1, file_name)
                 file_count += 1
 
         next_url = response_data.get("@odata.nextLink")
@@ -258,19 +259,35 @@ Authorization: {} {}
         DEVICE_CODE, authData["authScheme"], authData["token"], DEVICE_CODE
     ).replace("\n", "\r\n")
 
-    # share → driveitem（独立 headers）
-    reqUrl = (
-        "https://my.microsoftpersonalcontent.com/_api/v2.0/shares/u!{}/driveitem"
-        "?%24select=id%2CparentReference"
-    ).format(redeem)
+    # share → driveitem（独立 headers；若是单文件分享则直接返回）
+    reqUrl = "https://my.microsoftpersonalcontent.com/_api/v2.0/shares/u!{}/driveitem".format(
+        redeem
+    )
     share_headers = _build_auth_headers(authData, prefer="autoredeem")
     reqf = req.post(
         reqUrl,
-        data="%24select=id%2CparentReference",
+        data=postData.encode("utf-8"),
         headers=share_headers,
         timeout=REQUEST_TIMEOUT,
     )
     reqf.raise_for_status()
+    try:
+        share_item = reqf.json()
+    except ValueError:
+        share_item = {}
+
+    if isinstance(share_item, dict) and "folder" not in share_item:
+        single_url = _download_url(share_item)
+        if single_url:
+            file_name = share_item.get("name") or "unnamed"
+            return [
+                {
+                    "name": file_name,
+                    "rel_path": file_name,
+                    "size": share_item.get("size", 0),
+                    "raw_url": single_url,
+                }
+            ]
 
     return _list_folder_children(req, authData, drives, relativeFolder, postData, layers)
 

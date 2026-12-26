@@ -1,10 +1,5 @@
 import json
-from pathlib import Path
-
-# 定义缓存目录（在程序运行目录下）
-CACHE_DIR = Path('.onedrive_downloader')
-TEMP_JSON_PATH = CACHE_DIR / 'tmp.json'
-RESULT_PATH = CACHE_DIR / 'result.txt'
+from paths import CACHE_DIR, RESULT_PATH, TEMP_JSON_PATH
 
 def main():
     """新增main函数"""

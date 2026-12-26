@@ -1,12 +1,7 @@
 import os
 import json
 import requests
-from pathlib import Path
-
-# 定义缓存目录（在程序运行目录下）
-CACHE_DIR = Path('.onedrive_downloader')
-CONFIG_FILE = CACHE_DIR / 'aria2_config.json'
-TEMP_JSON_PATH = CACHE_DIR / 'tmp.json'
+from paths import CACHE_DIR, CONFIG_FILE, TEMP_JSON_PATH
 
 def load_config():
     """加载配置文件"""
@@ -56,12 +51,9 @@ def get_aria2_config():
     while True:
         rpc_url = input("RPC地址 (默认: http://127.0.0.1:6800/jsonrpc): ").strip() or "http://127.0.0.1:6800/jsonrpc"
         
-        # 检查RPC地址格式
-        if not rpc_url.startswith(('http://', 'https://')):
-            print("RPC地址格式错误，必须以http://或https://开头，以/jsonrpc结尾")
-            continue
-        if not rpc_url.endswith('/jsonrpc'):
-            print("RPC地址格式错误，必须以/jsonrpc结尾")
+        url_error = validate_rpc_url(rpc_url)
+        if url_error:
+            print(url_error)
             continue
         
         # 地址格式正确，退出循环
@@ -94,7 +86,7 @@ def parse_downloads():
             data = json.load(f)
             
         for idx, item in enumerate(data, start=1):
-            name = item['name'].strip()
+            name = (item.get('rel_path') or item['name']).strip()
             url = item['raw_url'].strip()
             size = item['size']
             downloads.append((idx, name, url, size))
@@ -207,9 +199,6 @@ def send_to_aria2(filename, url, config, test_connection=False):
         return {'error': {'message': str(e)}}
 
 def main():
-    # 获取配置
-    config = get_aria2_config()
-    
     downloads = parse_downloads()
     if not downloads:
         print("没有找到有效的文件")
@@ -259,6 +248,9 @@ def main():
         input("\n按回车键退出程序...")
         return
     
+    # 获取 Aria2 配置（仅在推送时询问）
+    config = get_aria2_config()
+
     # 推送到Aria2功能
     push_choice = input("\n是否推送全部文件到Aria2？(y/n, 默认n): ").strip().lower()
     if push_choice == 'y':

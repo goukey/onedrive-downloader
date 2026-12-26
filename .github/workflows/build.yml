@@ -10,10 +10,10 @@ jobs:
   build-windows:
     runs-on: windows-latest
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
     
     - name: Set up Python 3.10
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
         python-version: '3.10'
         
@@ -50,10 +50,10 @@ jobs:
   build-linux:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
     
     - name: Set up Python 3.10
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
         python-version: '3.10'
         
@@ -98,9 +98,18 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Verify tag matches version.py
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/}
+          FILE_VERSION="v$(python3 -c "import version; print(version.__version__)")"
+          if [ "$VERSION" != "$FILE_VERSION" ]; then
+            echo "::error::Tag ($VERSION) 与 version.py ($FILE_VERSION) 不一致！"
+            exit 1
+          fi
       
       - name: Get Version and Changelog
         id: get_version
@@ -142,7 +151,7 @@ jobs:
           path: ./artifacts/linux
       
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           name: OneDrive下载器 ${{ steps.get_version.outputs.version }} (${{ steps.get_version.outputs.date }})
           tag_name: ${{ steps.get_version.outputs.version }}
