@@ -121,18 +121,29 @@ def select_files(downloads):
         print(f"[{idx:2d}] {name}")
     
     while True:
-        selection = input("\n请输入要下载的序号（支持格式：1 / 2-5 / 1,3,5-7）：")
+        selection = input("\n请输入要下载的序号（支持格式：1 / 2-5 / 1,3,5-7）：").strip()
+        if not selection:
+            print("请输入至少一个序号")
+            continue
         try:
             selected = set()
             # 处理不同格式输入
             for part in selection.split(','):
+                part = part.strip()
+                if not part:
+                    continue
                 if '-' in part:
                     start, end = map(int, part.split('-'))
+                    if start > end:
+                        raise ValueError("起始序号不能大于结束序号")
                     selected.update(range(start, end+1))
                 else:
-                    if part.strip():
-                        selected.add(int(part))
+                    selected.add(int(part))
             
+            if not selected:
+                print("请输入至少一个序号")
+                continue
+
             # 验证输入有效性
             max_num = len(downloads)
             invalid = [n for n in selected if n < 1 or n > max_num]
@@ -141,40 +152,26 @@ def select_files(downloads):
                 continue
                 
             return [downloads[n-1] for n in sorted(selected)]
-        except ValueError:
-            print("输入格式错误，请按示例格式输入")
+        except ValueError as e:
+            print(f"输入格式错误: {e}，请按示例格式输入")
+
+def validate_rpc_url(server_url):
+    """校验 RPC 地址格式，返回错误信息或 None。"""
+    if not server_url or not server_url.startswith(('http://', 'https://')):
+        return 'RPC地址格式错误，必须以http://或https://开头，以/jsonrpc结尾'
+    if not server_url.endswith('/jsonrpc'):
+        return 'RPC地址格式错误，必须以/jsonrpc结尾'
+    return None
 
 def send_to_aria2(filename, url, config, test_connection=False):
-    """发送下载任务到aria2"""
+    """发送下载任务到aria2（单次请求，带超时与统一错误格式）。"""
     try:
-        server_url = config['rpc']
-        secret = config['secret']
+        server_url = config['rpc'].strip()
+        secret = config.get('secret', '').strip()
         
-        # 检查RPC地址格式
-        if not server_url.startswith(('http://', 'https://')):
-            return {'error': {'message': 'RPC地址格式错误，必须以http://或https://开头，以/jsonrpc结尾'}}
-        if not server_url.endswith('/jsonrpc'):
-            return {'error': {'message': 'RPC地址格式错误，必须以/jsonrpc结尾'}}
-        
-        # 尝试发送一个不带token的测试请求
-        test_data = {
-            'jsonrpc': '2.0',
-            'method': 'aria2.getVersion',
-            'id': 1,
-            'params': []
-        }
-        try:
-            test_response = requests.post(server_url, json=test_data, timeout=5)
-            test_result = test_response.json()
-            if 'error' in test_result and 'Unauthorized' in str(test_result.get('error', {}).get('message', '')):
-                if not secret:
-                    return {'error': {'message': '服务端需要密码验证'}}
-        except requests.exceptions.ConnectionError:
-            return {'error': {'message': 'RPC地址错误或Aria2未启动，请检查：\n1. RPC地址是否正确\n2. Aria2是否已启动'}}
-        except requests.exceptions.Timeout:
-            return {'error': {'message': 'RPC地址连接超时，请检查地址是否正确'}}
-        except Exception:
-            pass  # 忽略其他错误，继续执行
+        url_error = validate_rpc_url(server_url)
+        if url_error:
+            return {'error': {'message': url_error}}
         
         # 构建请求数据
         if test_connection:
@@ -182,32 +179,40 @@ def send_to_aria2(filename, url, config, test_connection=False):
                 'jsonrpc': '2.0',
                 'method': 'aria2.getVersion',
                 'id': 1,
+                'params': [f'token:{secret}'] if secret else [],
             }
-            if secret:
-                data['params'] = [f'token:{secret}']
-            else:
-                data['params'] = []
         else:
             data = {
                 'jsonrpc': '2.0',
                 'method': 'aria2.addUri',
                 'id': 1,
-                'params': [[url], {'out': filename}]
+                'params': [[url], {'out': filename}],
             }
             if secret:
                 data['params'].insert(0, f'token:{secret}')
         
         # 发送请求
-        response = requests.post(server_url, json=data)
-        result = response.json()
+        response = requests.post(server_url, json=data, timeout=10)
+        try:
+            result = response.json()
+        except ValueError:
+            return {
+                'error': {
+                    'message': f'RPC返回非JSON响应 (HTTP {response.status_code})，请检查RPC地址是否正确'
+                }
+            }
         
         # 检查密码错误
-        error_msg = str(result.get('error', {}).get('message', ''))
-        if 'error' in result and 'Unauthorized' in error_msg:
-            return {'error': {'message': 'RPC密码错误'}}
+        if 'error' in result:
+            error_msg = str(result.get('error', {}).get('message', ''))
+            if 'Unauthorized' in error_msg:
+                return {'error': {'message': 'RPC密码错误'}}
         
         return result
-        
+    except requests.exceptions.ConnectionError:
+        return {'error': {'message': 'RPC地址错误或Aria2未启动，请检查：\n1. RPC地址是否正确\n2. Aria2是否已启动'}}
+    except requests.exceptions.Timeout:
+        return {'error': {'message': 'RPC地址连接超时，请检查地址是否正确'}}
     except Exception as e:
         return {'error': {'message': str(e)}}
 
@@ -226,7 +231,11 @@ def main():
     print("\n请选择操作：")
     print("1. 推送到Aria2")
     print("2. 导出直链")
-    choice = input("请输入选项(1/2): ").strip()
+    while True:
+        choice = input("请输入选项(1/2): ").strip()
+        if choice in ('1', '2'):
+            break
+        print("无效选项，请输入 1 或 2")
     
     if choice == '2':
         # 导出直链功能
@@ -276,6 +285,12 @@ def main():
     fail = 0
     fail_list = []
     
+    conn_result = send_to_aria2('', '', config, test_connection=True)
+    if 'error' in conn_result:
+        print(f"\nAria2 连接检测失败：{conn_result['error'].get('message', '未知错误')}")
+        input("\n按回车键退出程序...")
+        return
+
     for idx, name, url, size in selected:
         print(f"\n正在推送到Aria2({idx}/{len(downloads)}): {name}")
         result = send_to_aria2(name, url, config)
@@ -284,7 +299,8 @@ def main():
             print(f"推送成功 | 任务ID: {result['result']}")
             success +=1
         else:
-            error_msg = result.get('error', '未知错误')
+            err = result.get('error', {})
+            error_msg = err.get('message', str(err)) if isinstance(err, dict) else str(err)
             print(f"推送失败 | 错误信息: {error_msg}")
             fail_list.append((name, error_msg))
             fail +=1

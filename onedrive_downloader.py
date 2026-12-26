@@ -47,15 +47,23 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 APP_UUID = "5cbed6ac-a083-4e14-b191-b4ba07653de2"
 DEVICE_CODE = "5c872a7a-0906-4ccc-a157-2b003598569f"
+REQUEST_TIMEOUT = (10, 30)
 
 
 def capitalize(s):
+    if not s:
+        return ""
     return s[0].upper() + s[1:]
 
 
 def newSession():
     s = requests.session()
-    retries = Retry(total=5, backoff_factor=0.1)
+    retries = Retry(
+        total=5,
+        backoff_factor=0.3,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=frozenset(["GET", "POST"]),
+    )
     s.mount("http://", HTTPAdapter(max_retries=retries))
     s.mount("https://", HTTPAdapter(max_retries=retries))
     return s
@@ -130,16 +138,97 @@ def _build_sub_url(redirect_url, sub_query):
     )
 
 
+def _write_cache(files):
+    """统一写入缓存文件，空列表也会覆盖旧缓存避免残留。"""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    with TEMP_JSON_PATH.open("w", encoding="utf-8") as f:
+        json.dump(files, f, indent=4, ensure_ascii=False)
+
+
+def _list_folder_children(req, auth_data, drives, item_path, post_data, layers=0):
+    """使用同一份 authData/drives 递归列出目录（含 @odata.nextLink 分页）。"""
+    encoded_folder = urllib.parse.quote(item_path, safe="/!:")
+    next_url = (
+        "https://my.microsoftpersonalcontent.com/_api/v2.0/drives/{}/items/{}children"
+        "?%24top=100&orderby=folder%2Cname&%24expand=thumbnails%2Ctags"
+        "&select=*%2Cocr%2CwebDavUrl%2CsharepointIds%2CisRestricted%2CcommentSettings"
+        "%2CspecialFolder%2CcontainingDrivePolicyScenarioViewpoint&ump=1"
+    ).format(drives.lower(), encoded_folder)
+
+    collected_files = []
+    file_count = 0
+    list_headers = _build_auth_headers(auth_data)
+
+    while next_url:
+        reqf = req.post(
+            next_url,
+            data=post_data.encode("utf-8"),
+            headers=list_headers,
+            timeout=REQUEST_TIMEOUT,
+        )
+        reqf.raise_for_status()
+
+        try:
+            response_data = reqf.json()
+        except ValueError as e:
+            print(f"解析API响应失败: {str(e)}")
+            return collected_files
+
+        if "value" not in response_data:
+            print("无法解析文件列表，响应结构异常:")
+            pprint(response_data)
+            return collected_files
+
+        files_data = response_data["value"]
+        print(f"当前层级 {layers} 获取到 {len(files_data)} 个项目")
+
+        for item in files_data:
+            name = item.get("name")
+            if "folder" in item:
+                print("\t" * layers, "文件夹:", name)
+                item_id = item.get("id")
+                if item_id:
+                    child_path = f"{item_id}/"
+                elif name:
+                    child_path = f"{item_path}{name}/"
+                else:
+                    print("\t" * layers, "跳过无名称且无 ID 的子文件夹")
+                    continue
+                sub_files = _list_folder_children(
+                    req, auth_data, drives, child_path, post_data, layers + 1
+                )
+                collected_files.extend(sub_files)
+            else:
+                raw_url = _download_url(item)
+                if not raw_url:
+                    print("\t" * layers, f"跳过无直链文件: {name}")
+                    continue
+                collected_files.append(
+                    {
+                        "name": name or "unnamed",
+                        "size": item.get("size", 0),
+                        "raw_url": raw_url,
+                    }
+                )
+                print("\t" * layers, f"文件[{file_count + 1}]: {name}")
+                file_count += 1
+
+        next_url = response_data.get("@odata.nextLink")
+
+    return collected_files
+
+
 def getFiles(originalPath, req=None, layers=0, _id=0):
-    fileCount = 0
+    """解析分享链接并递归获取所有文件（单次获取 Token 和 share driveitem）。"""
     isSharepoint = "-my" not in originalPath
     if req is None:
         req = newSession()
 
     # 使用模板副本，避免污染全局头
-    reqf = req.get(originalPath, headers=dict(BASE_HEADERS))
+    reqf = req.get(originalPath, headers=dict(BASE_HEADERS), timeout=REQUEST_TIMEOUT)
+    reqf.raise_for_status()
     redirectURL = reqf.url
-    print(redirectURL)
+    print(f"跳转地址: {redirectURL}")
 
     redeem = _extract_redeem(redirectURL)
 
@@ -149,14 +238,17 @@ def getFiles(originalPath, req=None, layers=0, _id=0):
 
     rootFolder = query["id"]
     relativeFolder = _extract_relative_folder(rootFolder, isSharepoint)
+    if "!" not in relativeFolder:
+        raise ValueError(f"无法从路径中解析 drive ID: {relativeFolder}")
 
     reqf = req.post(
         "https://api-badgerp.svc.ms/v1.0/token",
         data={"appId": APP_UUID},
         headers=dict(BASE_HEADERS),
+        timeout=REQUEST_TIMEOUT,
     )
-    print(reqf.text)
-    authData = json.loads(reqf.text)
+    reqf.raise_for_status()
+    authData = reqf.json()
     if "token" not in authData or "authScheme" not in authData:
         raise ValueError(f"获取 Badger Token 失败: {reqf.text[:200]}")
 
@@ -182,85 +274,29 @@ Authorization: {} {}
         "https://my.microsoftpersonalcontent.com/_api/v2.0/shares/u!{}/driveitem"
         "?%24select=id%2CparentReference"
     ).format(redeem)
-    print(reqUrl)
     share_headers = _build_auth_headers(authData, prefer="autoredeem")
     reqf = req.post(
         reqUrl,
         data="%24select=id%2CparentReference",
         headers=share_headers,
+        timeout=REQUEST_TIMEOUT,
     )
-    print("ok")
+    reqf.raise_for_status()
 
-    # 列目录 children（对已解码路径做 URL 编码，避免 #/?/空格 等字符破坏请求 URL）
-    encoded_folder = urllib.parse.quote(relativeFolder, safe="/!:")
-    reqUrl = (
-        "https://my.microsoftpersonalcontent.com/_api/v2.0/drives/{}/items/{}children"
-        "?%24top=100&orderby=folder%2Cname&%24expand=thumbnails%2Ctags"
-        "&select=*%2Cocr%2CwebDavUrl%2CsharepointIds%2CisRestricted%2CcommentSettings"
-        "%2CspecialFolder%2CcontainingDrivePolicyScenarioViewpoint&ump=1"
-    ).format(drives.lower(), encoded_folder)
+    return _list_folder_children(req, authData, drives, relativeFolder, postData, layers)
 
-    print(reqUrl)
-    list_headers = _build_auth_headers(authData)
-    reqf = req.post(
-        reqUrl,
-        data=postData.encode("utf-8"),
-        headers=list_headers,
-    )
 
-    print(reqf.text)
-
+def get_onedrive_files_list(share_url):
+    """获取 OneDrive 文件列表并写入缓存；失败或为空时返回 [] 并清空旧缓存。"""
+    if not share_url:
+        raise ValueError("链接不能为空")
     try:
-        response_data = json.loads(reqf.text)
-        if "value" in response_data:
-            filesData = response_data["value"]
-        else:
-            print("无法解析文件列表，响应结构异常:")
-            pprint(response_data)
-            return []
-    except Exception as e:
-        print(f"解析API响应失败: {str(e)}")
-        return []
-
-    print(f"当前层级 {layers} 找到 {len(filesData)} 个项目")
-    if len(filesData) > 0:
-        print("首个项目示例:")
-        pprint(filesData[0])
-        print("可用字段列表:", filesData[0].keys())
-
-    collected_files = []
-    for item in filesData:
-        # Graph 中文件夹带 folder 属性
-        if "folder" in item:
-            print("\t" * layers, "文件夹:", item.get("name"))
-            sub_query = query.copy()
-            sub_query["id"] = os.path.join(sub_query["id"], item.get("name")).replace(
-                "\\", "/"
-            )
-            sub_url = _build_sub_url(redirectURL, sub_query)
-            # 同一分享任务内复用 session；headers 每次重建，不污染
-            sub_files = getFiles(sub_url, req, layers + 1)
-            fileCount += len(sub_files)
-            collected_files.extend(sub_files)
-        else:
-            raw_url = _download_url(item)
-            name = item.get("name")
-            if not raw_url:
-                print("\t" * layers, f"跳过无直链文件: {name}")
-                continue
-            file_info = {
-                "name": name,
-                "size": item.get("size", 0),
-                "raw_url": raw_url,
-            }
-            collected_files.append(file_info)
-            print("\t" * layers, f"文件[{fileCount}]: {name}")
-            fileCount += 1
-
-    with TEMP_JSON_PATH.open("w", encoding="utf-8") as f:
-        json.dump(collected_files, f, indent=4, ensure_ascii=False)
-
-    return collected_files
+        files = getFiles(share_url, newSession())
+        _write_cache(files)
+        return files
+    except Exception:
+        _write_cache([])
+        raise
 
 
 def get_onedrive_files(share_url=None):
@@ -272,8 +308,7 @@ def get_onedrive_files(share_url=None):
         return False
 
     try:
-        # 顶层始终新建 Session，避免跨链接复用污染状态
-        files = getFiles(share_url, newSession())
+        files = get_onedrive_files_list(share_url)
         if files:
             print(f"成功获取 {len(files)} 个文件")
             return True

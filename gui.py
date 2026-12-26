@@ -1,17 +1,69 @@
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                             QHBoxLayout, QLineEdit, QPushButton, QTextEdit, 
-                            QLabel, QTableWidget, QTableWidgetItem, QCheckBox, QMenu, QMessageBox)
-from PyQt6.QtCore import Qt
+                            QLabel, QTableWidget, QTableWidgetItem, QCheckBox, QMenu, QMessageBox,
+                            QHeaderView)
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
 import sys
 import json
 import os
 from pathlib import Path
 import ctypes
-import subprocess
 import onedrive_downloader
-from send_to_aria2 import send_to_aria2, load_config, save_config
-import requests
+from send_to_aria2 import send_to_aria2, load_config, save_config, validate_rpc_url
 from version import __version__
+
+
+class FetchFilesWorker(QThread):
+    finished_signal = pyqtSignal(list)
+    error_signal = pyqtSignal(str)
+
+    def __init__(self, share_url):
+        super().__init__()
+        self.share_url = share_url
+
+    def run(self):
+        try:
+            files = onedrive_downloader.get_onedrive_files_list(self.share_url)
+            self.finished_signal.emit(files)
+        except Exception as e:
+            self.error_signal.emit(str(e))
+
+
+class PushAria2Worker(QThread):
+    item_result = pyqtSignal(int, bool, str)  # row, success, message/gid
+    finished_signal = pyqtSignal(int, int, str)  # success, fail, abort_reason
+
+    def __init__(self, tasks, config):
+        super().__init__()
+        self.tasks = tasks  # [(row, item_dict), ...]
+        self.config = config
+
+    def run(self):
+        conn = send_to_aria2("", "", self.config, test_connection=True)
+        if "error" in conn:
+            msg = conn["error"].get("message", "未知错误")
+            self.finished_signal.emit(0, len(self.tasks), msg)
+            return
+
+        success = 0
+        fail = 0
+        abort_reason = ""
+        for row, item in self.tasks:
+            result = send_to_aria2(item["name"], item["raw_url"], self.config)
+            if "result" in result:
+                gid = str(result["result"])
+                self.item_result.emit(row, True, gid)
+                success += 1
+            else:
+                err = result.get("error", {})
+                error_msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                self.item_result.emit(row, False, error_msg)
+                fail += 1
+                if "RPC密码错误" in error_msg or "RPC地址错误" in error_msg or "Connection refused" in error_msg:
+                    abort_reason = error_msg
+                    break
+
+        self.finished_signal.emit(success, fail, abort_reason)
 
 class TextRedirector:
     def __init__(self, text_func, original_stdout, original_stderr):
@@ -56,15 +108,21 @@ def hide_directory(path):
             print(f"设置隐藏属性时出错: {e}")
 
 class MainWindow(QMainWindow):
+    log_signal = pyqtSignal(str)
+
     def __init__(self):
         super().__init__()
-        
+        self.files_data = []
+        self._fetch_worker = None
+        self._push_worker = None
+        self.log_signal.connect(self.append_status)
+
         # 只在GUI模式下重定向输出（兼容 Windows 无控制台打包模式下 sys.stdout 为 None）
         orig_stdout, orig_stderr = sys.stdout, sys.stderr
         if orig_stdout is None or not orig_stdout.isatty():
-            sys.stdout = TextRedirector(self.show_status, orig_stdout, orig_stderr)
+            sys.stdout = TextRedirector(self.log_signal.emit, orig_stdout, orig_stderr)
         if orig_stderr is None or not orig_stderr.isatty():
-            sys.stderr = TextRedirector(self.show_status, orig_stdout, orig_stderr)
+            sys.stderr = TextRedirector(self.log_signal.emit, orig_stdout, orig_stderr)
         
         # 使用version.py中定义的版本号
         self.version = f"v{__version__}"
@@ -207,6 +265,10 @@ class MainWindow(QMainWindow):
         link_layout.addWidget(self.link_input)
         link_layout.addWidget(self.get_files_btn)
         layout.addLayout(link_layout)
+
+        self.link_hint_label = QLabel("支持的链接格式：https://1drv.ms/*")
+        self.link_hint_label.setStyleSheet("color: #666666; font-size: 9pt; padding-left: 65px;")
+        layout.addWidget(self.link_hint_label)
         
         # aria2配置
         config_layout = QHBoxLayout()
@@ -244,10 +306,12 @@ class MainWindow(QMainWindow):
             }
         """)
         self.file_table.verticalHeader().hide()  # 隐藏垂直表头
+        self.file_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.file_table.setColumnWidth(0, 60)  # 选择列宽度
         self.file_table.setColumnWidth(1, 400)  # 文件名列宽度
         self.file_table.setColumnWidth(2, 100)  # 大小列宽度
-        self.file_table.setColumnWidth(3, 150)  # 状态列宽度
+        self.file_table.setColumnWidth(3, 180)  # 状态列宽度
+        self.file_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         
         # 操作按钮
         btn_layout = QHBoxLayout()
@@ -339,7 +403,7 @@ class MainWindow(QMainWindow):
         self.load_aria2_config()
         
         # 显示初始提示信息
-        self.show_status(
+        self.set_status_html(
             self.status_text_style + 
             '<p class="highlight">👉 请先填入<span class="warning">OneDrive个人版</span>分享链接，然后点击"获取文件列表"按钮 👈</p>' +
             '<p class="highlight">支持的链接格式：</p>' +
@@ -363,286 +427,201 @@ class MainWindow(QMainWindow):
                 self.rpc_input.setText(config.get('rpc', ''))
                 self.secret_input.setText(config.get('secret', ''))
     
-    def get_file_list(self):
-        """获取文件列表"""
-        # 禁用按钮，避免重复点击
-        self.get_files_btn.setEnabled(False)
-        self.link_input.setEnabled(False)
-        
-        try:
-            # 清空文件表格
-            self.file_table.setRowCount(0)
-            
-            # 获取文件列表（写入 .onedrive_downloader/tmp.json）
-            share_url = self.link_input.text().strip()
-            if not onedrive_downloader.get_onedrive_files(share_url):
-                self.show_status("获取文件列表失败")
-                return
+    def _set_busy(self, busy):
+        """切换任务执行期间的按钮禁用状态，避免重复触发。"""
+        self.get_files_btn.setEnabled(
+            (not busy) and self.link_input.text().strip().startswith("https://1drv.ms/")
+        )
+        self.link_input.setEnabled(not busy)
+        if busy:
+            self.select_all_btn.setEnabled(False)
+            self.export_btn.setEnabled(False)
+            self.download_btn.setEnabled(False)
+        else:
+            has_rows = self.file_table.rowCount() > 0
+            self.select_all_btn.setEnabled(has_rows)
+            self._update_selection_buttons()
 
-            # 读取文件列表
-            CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            
-            try:
-                with TEMP_JSON_PATH.open('r', encoding='utf-8') as f:
-                    data = json.load(f)
-                
-                # 填充表格
-                self.file_table.setRowCount(len(data))
-                for i, item in enumerate(data):
-                    # 添加复选框
-                    chk = QCheckBox()
-                    chk.toggled.connect(self.on_checkbox_changed)
-                    self.file_table.setCellWidget(i, 0, chk)
-                    
-                    # 添加文件名
-                    self.file_table.setItem(i, 1, QTableWidgetItem(item['name']))
-                    
-                    # 添加文件大小
-                    size_mb = item['size'] / 1024 / 1024
-                    self.file_table.setItem(i, 2, QTableWidgetItem(f"{size_mb:.2f}MB"))
-                    
-                    # 添加状态列
-                    self.file_table.setItem(i, 3, QTableWidgetItem("待处理"))
-                
-                # 启用相关按钮
-                self.select_all_btn.setEnabled(True)
-                
-                # 显示文件总数和大小
-                total_size_gb = sum(item['size'] for item in data) / 1024 / 1024 / 1024
-                self.show_status(f"已获取 {len(data)} 个文件，总大小: {total_size_gb:.2f}GB")
-                
-            except Exception as e:
-                self.show_status(f"解析文件列表失败: {str(e)}")
-                
-        except Exception as e:
-            self.show_status(f"获取文件列表失败: {str(e)}")
-        finally:
-            # 恢复按钮状态
-            self.get_files_btn.setEnabled(True)
-            self.link_input.setEnabled(True)
+    def _update_selection_buttons(self):
+        row_count = self.file_table.rowCount()
+        checked_count = 0
+        for i in range(row_count):
+            chk = self.file_table.cellWidget(i, 0)
+            if isinstance(chk, QCheckBox) and chk.isChecked():
+                checked_count += 1
+        has_checked = checked_count > 0
+        all_checked = row_count > 0 and checked_count == row_count
+        self.download_btn.setEnabled(has_checked)
+        self.export_btn.setEnabled(has_checked)
+        self.select_all_btn.setText("取消全选" if all_checked else "全选")
+
+    def get_file_list(self):
+        """异步获取文件列表，避免阻塞 GUI 主线程。"""
+        share_url = self.link_input.text().strip()
+        if not share_url:
+            return
+        self.file_table.setRowCount(0)
+        self.files_data = []
+        self._set_busy(True)
+        self.append_status(f"正在解析分享链接: {share_url}")
+
+        self._fetch_worker = FetchFilesWorker(share_url)
+        self._fetch_worker.finished_signal.connect(self._on_fetch_finished)
+        self._fetch_worker.error_signal.connect(self._on_fetch_error)
+        self._fetch_worker.start()
+
+    def _on_fetch_finished(self, data):
+        self.files_data = data
+        self.file_table.setRowCount(len(data))
+        for i, item in enumerate(data):
+            chk = QCheckBox()
+            chk.toggled.connect(self.on_checkbox_changed)
+            self.file_table.setCellWidget(i, 0, chk)
+
+            self.file_table.setItem(i, 1, QTableWidgetItem(item.get("name", "unnamed")))
+            size_mb = item.get("size", 0) / 1024 / 1024
+            self.file_table.setItem(i, 2, QTableWidgetItem(f"{size_mb:.2f}MB"))
+            self.file_table.setItem(i, 3, QTableWidgetItem("待处理"))
+
+        if data:
+            total_size_gb = sum(item.get("size", 0) for item in data) / 1024 / 1024 / 1024
+            self.append_status(f"已获取 {len(data)} 个文件，总大小: {total_size_gb:.2f}GB")
+        else:
+            self.append_status("未获取到任何文件")
+        self._set_busy(False)
+
+    def _on_fetch_error(self, error_msg):
+        self.append_status(f"获取文件列表失败: {error_msg}")
+        self._set_busy(False)
     
     def on_checkbox_changed(self, checked):
         """复选框状态改变时更新按钮状态"""
         if self.is_batch_updating:
             return
-            
-        # 检查是否有选中的项目
-        has_checked = False
-        for i in range(self.file_table.rowCount()):
-            chk = self.file_table.cellWidget(i, 0)
-            if isinstance(chk, QCheckBox) and chk.isChecked():
-                has_checked = True
-                break
-        
-        # 更新下载按钮和导出按钮状态
-        self.download_btn.setEnabled(has_checked)
-        self.export_btn.setEnabled(has_checked)
-        
-        # 更新全选按钮文字
-        self.select_all_btn.setText("取消选择" if has_checked else "全选")
+        self._update_selection_buttons()
     
     def select_all_files(self):
         """全选/取消全选"""
-        # 检查当前选中状态
-        any_checked = False
-        for i in range(self.file_table.rowCount()):
-            chk = self.file_table.cellWidget(i, 0)
-            if isinstance(chk, QCheckBox) and chk.isChecked():
-                any_checked = True
-                break
+        row_count = self.file_table.rowCount()
+        checked_count = sum(
+            1
+            for i in range(row_count)
+            if isinstance(self.file_table.cellWidget(i, 0), QCheckBox)
+            and self.file_table.cellWidget(i, 0).isChecked()
+        )
+        new_state = not (row_count > 0 and checked_count == row_count)
         
-        # 根据当前状态切换
-        new_state = not any_checked
-        
-        # 更新按钮文字
-        self.select_all_btn.setText("取消选择" if new_state else "全选")
-        
-        # 设置所有复选框状态
         self.is_batch_updating = True
-        for i in range(self.file_table.rowCount()):
+        for i in range(row_count):
             chk = self.file_table.cellWidget(i, 0)
             if isinstance(chk, QCheckBox):
                 chk.setChecked(new_state)
         self.is_batch_updating = False
-        
-        # 更新下载按钮和导出按钮状态
-        self.download_btn.setEnabled(new_state)
-        self.export_btn.setEnabled(new_state)
+        self._update_selection_buttons()
     
     def download_selected(self):
-        """下载选中的文件"""
+        """异步推送选中的文件到 Aria2。"""
         selected = []
         for i in range(self.file_table.rowCount()):
             chk = self.file_table.cellWidget(i, 0)
-            if isinstance(chk, QCheckBox) and chk.isChecked():
-                selected.append(i)
+            if isinstance(chk, QCheckBox) and chk.isChecked() and i < len(self.files_data):
+                selected.append((i, self.files_data[i]))
         
         if not selected:
-            self.show_status("请先选择要推送的文件")
+            self.append_status("请先选择要推送的文件")
             return
         
-        # 1. 检查RPC地址是否为空
         rpc_url = self.rpc_input.text().strip()
         if not rpc_url:
-            self.show_status("请输入Aria2 RPC地址")
+            self.append_status("请输入Aria2 RPC地址")
             return
         
-        # 2. 检查RPC地址格式
-        if not rpc_url.startswith(('http://', 'https://')):
-            self.show_status("RPC地址格式错误，必须以http://或https://开头，以/jsonrpc结尾")
-            return
-        if not rpc_url.endswith('/jsonrpc'):
-            self.show_status("RPC地址格式错误，必须以/jsonrpc结尾")
+        url_error = validate_rpc_url(rpc_url)
+        if url_error:
+            self.append_status(url_error)
             return
         
-        # 构建配置
         config = {
-            'rpc': rpc_url,
-            'secret': self.secret_input.text().strip()
+            "rpc": rpc_url,
+            "secret": self.secret_input.text().strip(),
         }
-        
-        # 3. 检查RPC服务器是否联通
-        try:
-            test_data = {
-                'jsonrpc': '2.0',
-                'method': 'aria2.getVersion',
-                'id': 1,
-                'params': []
-            }
-            test_response = requests.post(rpc_url, json=test_data, timeout=5)
-            test_result = test_response.json()
-        except requests.exceptions.ConnectionError:
-            self.show_status("推送失败: RPC地址错误或Aria2未启动，请检查：\n1. RPC地址是否正确\n2. Aria2是否已启动")
-            return
-        except requests.exceptions.Timeout:
-            self.show_status("推送失败: RPC地址连接超时，请检查地址是否正确")
-            return
-        except Exception as e:
-            error_msg = str(e)
-            if 'Expecting value' in error_msg:
-                self.show_status("推送失败: RPC地址错误或Aria2未启动，请检查：\n1. RPC地址是否正确\n2. Aria2是否已启动")
-            else:
-                self.show_status(f"推送失败: {error_msg}")
-            return
-        
-        # 4. 检查服务器是否需要密码
-        if 'error' in test_result and 'Unauthorized' in str(test_result.get('error', {}).get('message', '')):
-            if not self.secret_input.text().strip():
-                self.show_status("当前RPC地址需要密码验证，请输入RPC密码")
-                return
-        
-        try:
-            # 读取文件列表
-            with TEMP_JSON_PATH.open('r', encoding='utf-8') as f:
-                data = json.load(f)
-            
-            # 下载选中的文件
-            success = 0
-            for i in selected:
-                item = data[i]
-                result = send_to_aria2(item['name'], item['raw_url'], config)
-                if 'result' in result:
-                    self.file_table.setItem(i, 3, QTableWidgetItem("已成功推送到Aria2"))
-                    success += 1
-                else:
-                    error_msg = result.get('error', {}).get('message', '未知错误')
-                    if 'Unauthorized' in str(error_msg):
-                        error_msg = 'RPC密码错误'
-                        self.show_status("推送失败: Aria2 RPC密码错误")
-                        self.file_table.setItem(i, 3, QTableWidgetItem(f"失败: {error_msg}"))
-                        return
-                    elif 'Connection refused' in str(error_msg):
-                        self.show_status("推送失败: Aria2 RPC地址连接失败，请检查地址是否正确或Aria2是否已启动")
-                        self.file_table.setItem(i, 3, QTableWidgetItem(f"失败: {error_msg}"))
-                        return
-                    else:
-                        self.show_status(f"推送失败: {error_msg}")
-                        self.file_table.setItem(i, 3, QTableWidgetItem(f"失败: {error_msg}"))
-                        return
-            
-            self.show_status(f"推送完成: 成功 {success} 个，失败 {len(selected)-success} 个")
+        self._pending_config = config
+        self._set_busy(True)
+        self.append_status(f"开始推送 {len(selected)} 个文件到 Aria2...")
 
-            # 仅在配置有变化或尚未保存时询问是否保存
-            if success > 0:
-                saved = load_config() or {}
-                config_changed = (
-                    saved.get("rpc") != config["rpc"]
-                    or saved.get("secret") != config["secret"]
+        self._push_worker = PushAria2Worker(selected, config)
+        self._push_worker.item_result.connect(self._on_push_item_result)
+        self._push_worker.finished_signal.connect(self._on_push_finished)
+        self._push_worker.start()
+
+    def _on_push_item_result(self, row, success, message):
+        if success:
+            self.file_table.setItem(row, 3, QTableWidgetItem(f"已推送 (GID: {message})"))
+        else:
+            self.file_table.setItem(row, 3, QTableWidgetItem(f"失败: {message}"))
+            self.append_status(f"推送失败 [{row + 1}]: {message}")
+
+    def _on_push_finished(self, success, fail, abort_reason):
+        if abort_reason:
+            self.append_status(f"推送中止: {abort_reason}（成功 {success} 个，失败 {fail} 个）")
+        else:
+            self.append_status(f"推送完成: 成功 {success} 个，失败 {fail} 个")
+
+        if success > 0:
+            config = getattr(self, "_pending_config", {})
+            saved = load_config() or {}
+            config_changed = (
+                saved.get("rpc") != config.get("rpc")
+                or saved.get("secret") != config.get("secret")
+            )
+            if config_changed:
+                reply = QMessageBox.question(
+                    self,
+                    "保存配置",
+                    "是否保存当前的aria2配置？\n"
+                    f'RPC地址: {config.get("rpc", "")}',
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 )
-                if config_changed:
-                    reply = QMessageBox.question(
-                        self,
-                        "保存配置",
-                        "是否保存当前的aria2配置？\n"
-                        f'RPC地址: {self.rpc_input.text()}\n'
-                        f'RPC密码: {self.secret_input.text()}',
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    )
-                    if reply == QMessageBox.StandardButton.Yes:
-                        save_config(config)
-                        self.show_status("aria2配置已保存")
+                if reply == QMessageBox.StandardButton.Yes:
+                    save_config(config)
+                    self.append_status("aria2配置已保存")
 
-            # 下载成功后清空选择
             self.is_batch_updating = True
             for i in range(self.file_table.rowCount()):
                 chk = self.file_table.cellWidget(i, 0)
                 if isinstance(chk, QCheckBox):
                     chk.setChecked(False)
             self.is_batch_updating = False
-            
-            # 更新按钮状态
-            self.select_all_btn.setText("全选")
-            self.download_btn.setEnabled(False)
-            self.export_btn.setEnabled(False)
 
-        except Exception as e:
-            error_msg = str(e)
-            if 'Connection refused' in error_msg:
-                self.show_status("推送失败: RPC地址错误或Aria2未启动，请检查：\n1. RPC地址是否正确\n2. Aria2是否已启动")
-            else:
-                self.show_status(f"推送失败: {error_msg}")
+        self._set_busy(False)
     
+    def set_status_html(self, html):
+        """显式以 HTML 格式替换状态框内容。"""
+        self.status_text.setHtml(html)
+
+    def append_status(self, msg):
+        """以纯文本追加状态信息，避免包含 < > 时误清空日志。"""
+        self.status_text.append(msg)
+
     def show_status(self, msg):
-        """显示状态信息"""
-        # 如果消息包含HTML标签，则使用HTML格式
-        if '<' in msg and '>' in msg:
-            self.status_text.setHtml(msg)
-        else:
-            self.status_text.append(msg)
+        """兼容旧调用，默认按纯文本追加。"""
+        self.append_status(msg)
     
     def validate_link(self, text):
-        """验证输入的链接格式"""
+        """验证输入的链接格式（仅更新提示标签，不清空状态日志）。"""
         text = text.strip()
         is_valid = text.startswith('https://1drv.ms/')
         self.get_files_btn.setEnabled(is_valid)
         
-        # 清空之前的提示
-        self.status_text.clear()
-        
         if not text:
-            # 当输入框为空时显示初始提示
-            self.show_status(
-                self.status_text_style + 
-                '<p class="highlight">👉 请先填入<span class="warning">OneDrive个人版</span>分享链接，然后点击"获取文件列表"按钮 👈</p>' +
-                '<p class="highlight">支持的链接格式：</p>' +
-                '<p class="highlight">• https://1drv.ms/*</p>'
-            )
+            self.link_hint_label.setText("支持的链接格式：https://1drv.ms/*")
+            self.link_hint_label.setStyleSheet("color: #666666; font-size: 9pt; padding-left: 65px;")
         elif not is_valid:
-            # 清空之前的提示
-            self.status_text.clear()
-            # 显示格式提示
-            self.show_status(
-                self.status_text_style + 
-                '<p class="highlight">请输入正确的<span class="warning">OneDrive个人版</span>分享链接，格式如: https://1drv.ms/*</p>' +
-                '<p class="highlight">请使用分享链接中的短链接格式</p>'
-            )
+            self.link_hint_label.setText("请输入正确的 OneDrive 个人版短链接（以 https://1drv.ms/ 开头）")
+            self.link_hint_label.setStyleSheet("color: #d42828; font-size: 9pt; padding-left: 65px;")
         else:
-            # 清除之前的错误提示
-            self.status_text.clear()
-            self.show_status(
-                self.status_text_style + 
-                '<p class="highlight">✅ 链接格式正确，请点击"获取文件列表"按钮</p>'
-            )
+            self.link_hint_label.setText("✅ 链接格式正确，请点击“获取文件列表”按钮")
+            self.link_hint_label.setStyleSheet("color: #107c41; font-size: 9pt; padding-left: 65px;")
     
     def show_context_menu(self, pos):
         """显示中文右键菜单"""
@@ -721,25 +700,20 @@ class MainWindow(QMainWindow):
     def export_links(self):
         """导出选中文件的直链"""
         try:
-            # 读取文件列表
-            with TEMP_JSON_PATH.open('r', encoding='utf-8') as f:
-                data = json.load(f)
-            
-            # 获取选中的文件
+            # 获取选中的文件（使用内存中的 files_data，避免与表格行号错位）
             selected = []
             for i in range(self.file_table.rowCount()):
                 chk = self.file_table.cellWidget(i, 0)
-                if isinstance(chk, QCheckBox) and chk.isChecked():
-                    selected.append(i)
+                if isinstance(chk, QCheckBox) and chk.isChecked() and i < len(self.files_data):
+                    selected.append(self.files_data[i])
             
             if not selected:
-                self.show_status("请先选择要导出的文件")
+                self.append_status("请先选择要导出的文件")
                 return
             
             # 导出直链到文件
             with open('直链.txt', 'w', encoding='utf-8') as f:
-                for i in selected:
-                    item = data[i]
+                for item in selected:
                     name = item['name'].strip()
                     url = item['raw_url'].strip()
                     size_mb = item['size'] / 1024 / 1024
@@ -757,7 +731,7 @@ class MainWindow(QMainWindow):
             msg.setDetailedText(f"保存位置：{os.path.abspath('直链.txt')}")
             msg.exec()
             
-            self.show_status(f"已导出 {len(selected)} 个文件的直链")
+            self.append_status(f"已导出 {len(selected)} 个文件的直链")
             
             # 导出成功后清空选择
             self.is_batch_updating = True
@@ -766,14 +740,10 @@ class MainWindow(QMainWindow):
                 if isinstance(chk, QCheckBox):
                     chk.setChecked(False)
             self.is_batch_updating = False
-            
-            # 更新按钮状态
-            self.select_all_btn.setText("全选")
-            self.download_btn.setEnabled(False)
-            self.export_btn.setEnabled(False)
+            self._update_selection_buttons()
             
         except Exception as e:
-            self.show_status(f"导出失败: {str(e)}")
+            self.append_status(f"导出失败: {str(e)}")
 
 def main():
     app = QApplication(sys.argv)
