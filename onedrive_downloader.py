@@ -44,7 +44,6 @@ BASE_HEADERS = {
 header = BASE_HEADERS
 
 APP_UUID = "5cbed6ac-a083-4e14-b191-b4ba07653de2"
-DEVICE_CODE = "5c872a7a-0906-4ccc-a157-2b003598569f"
 REQUEST_TIMEOUT = (10, 30)
 
 
@@ -83,14 +82,8 @@ def _build_auth_headers(auth_data, prefer=None):
     headers = {
         "Accept": "*/*",
         "Accept-Language": "zh-HK,zh-TW;q=0.5",
-        "Connection": "keep-alive",
-        "Content-Type": f"multipart/form-data;boundary={DEVICE_CODE}",
         "Origin": "https://onedrive.live.com",
         "Referer": "https://onedrive.live.com/",
-        "Sec-Fetch-Dest": "empty",
-        "Sec-Fetch-Mode": "cors",
-        "Sec-Fetch-Site": "cross-site",
-        "TE": "trailers",
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) "
             "Gecko/20100101 Firefox/135.0"
@@ -102,6 +95,27 @@ def _build_auth_headers(auth_data, prefer=None):
     return headers
 
 
+def _resolve_redeem(req, share_url, max_hops=5):
+    """逐跳跟随重定向，一旦 Location/URL 中出现 redeem 参数立即停止，避免访问受限域名。"""
+    current_url = share_url
+    for _ in range(max_hops):
+        if "redeem=" in current_url:
+            return _extract_redeem(current_url)
+        resp = req.get(
+            current_url,
+            headers=dict(BASE_HEADERS),
+            allow_redirects=False,
+            timeout=REQUEST_TIMEOUT,
+        )
+        location = resp.headers.get("Location")
+        if resp.is_redirect and location:
+            current_url = urllib.parse.urljoin(current_url, location)
+            continue
+        resp.raise_for_status()
+        return _extract_redeem(resp.url)
+    return _extract_redeem(current_url)
+
+
 def _download_url(item):
     """优先取 Graph 下载字段，回退旧字段名。"""
     return (
@@ -111,21 +125,6 @@ def _download_url(item):
     )
 
 
-def _extract_relative_folder(root_folder, is_sharepoint):
-    """从 id 参数中提取目录路径，保证末尾带 '/'。"""
-    target = "Shared Documents" if is_sharepoint else "Documents"
-    parts = root_folder.split("/")
-    selected = []
-    for part in parts:
-        selected.append(part)
-        if part == target:
-            break
-    relative = "/".join(selected)
-    if relative and not relative.endswith("/"):
-        relative += "/"
-    return relative
-
-
 def _write_cache(files):
     """统一写入缓存文件，空列表也会覆盖旧缓存避免残留。"""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -133,27 +132,20 @@ def _write_cache(files):
         json.dump(files, f, indent=4, ensure_ascii=False)
 
 
-def _list_folder_children(req, auth_data, drives, item_path, post_data, layers=0, rel_dir=""):
-    """使用同一份 authData/drives 递归列出目录（含 @odata.nextLink 分页与相对路径）。"""
-    encoded_folder = urllib.parse.quote(item_path, safe="/!:")
+def _list_folder_children(req, auth_data, drive_id, item_id, layers=0, rel_dir=""):
+    """使用 GET Graph v2.0 接口递归列出目录（含 @odata.nextLink 分页与相对路径）。"""
+    encoded_item_id = urllib.parse.quote(item_id, safe="!:")
     next_url = (
-        "https://my.microsoftpersonalcontent.com/_api/v2.0/drives/{}/items/{}children"
-        "?%24top=100&orderby=folder%2Cname&%24expand=thumbnails%2Ctags"
-        "&select=*%2Cocr%2CwebDavUrl%2CsharepointIds%2CisRestricted%2CcommentSettings"
-        "%2CspecialFolder%2CcontainingDrivePolicyScenarioViewpoint&ump=1"
-    ).format(drives.lower(), encoded_folder)
+        f"https://my.microsoftpersonalcontent.com/_api/v2.0/drives/{drive_id.lower()}"
+        f"/items/{encoded_item_id}/children?%24top=100"
+    )
 
     collected_files = []
     file_count = 0
-    list_headers = _build_auth_headers(auth_data)
+    list_headers = _build_auth_headers(auth_data, prefer="autoredeem")
 
     while next_url:
-        reqf = req.post(
-            next_url,
-            data=post_data.encode("utf-8"),
-            headers=list_headers,
-            timeout=REQUEST_TIMEOUT,
-        )
+        reqf = req.get(next_url, headers=list_headers, timeout=REQUEST_TIMEOUT)
         reqf.raise_for_status()
 
         try:
@@ -173,17 +165,13 @@ def _list_folder_children(req, auth_data, drives, item_path, post_data, layers=0
             name = item.get("name")
             if "folder" in item:
                 logger.debug("%s文件夹: %s", "\t" * layers, name)
-                item_id = item.get("id")
-                if item_id:
-                    child_path = f"{item_id}/"
-                elif name:
-                    child_path = f"{item_path}{name}/"
-                else:
-                    logger.debug("%s跳过无名称且无 ID 的子文件夹", "\t" * layers)
+                child_id = item.get("id")
+                if not child_id:
+                    logger.debug("%s跳过无 ID 的子文件夹: %s", "\t" * layers, name)
                     continue
                 child_rel_dir = f"{rel_dir}{name}/" if name else rel_dir
                 sub_files = _list_folder_children(
-                    req, auth_data, drives, child_path, post_data, layers + 1, child_rel_dir
+                    req, auth_data, drive_id, child_id, layers + 1, child_rel_dir
                 )
                 collected_files.extend(sub_files)
             else:
@@ -209,27 +197,11 @@ def _list_folder_children(req, auth_data, drives, item_path, post_data, layers=0
 
 
 def getFiles(originalPath, req=None, layers=0, _id=0):
-    """解析分享链接并递归获取所有文件（单次获取 Token 和 share driveitem）。"""
-    isSharepoint = "-my" not in originalPath
+    """解析分享链接并递归获取所有文件（单次获取 Token 与 share driveitem）。"""
     if req is None:
         req = newSession()
 
-    # 使用模板副本，避免污染全局头
-    reqf = req.get(originalPath, headers=dict(BASE_HEADERS), timeout=REQUEST_TIMEOUT)
-    reqf.raise_for_status()
-    redirectURL = reqf.url
-    logger.debug("跳转地址: %s", redirectURL)
-
-    redeem = _extract_redeem(redirectURL)
-
-    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(redirectURL).query))
-    if "id" not in query:
-        raise ValueError("跳转链接中缺少 id 参数，无法定位文件夹")
-
-    rootFolder = query["id"]
-    relativeFolder = _extract_relative_folder(rootFolder, isSharepoint)
-    if "!" not in relativeFolder:
-        raise ValueError(f"无法从路径中解析 drive ID: {relativeFolder}")
+    redeem = _resolve_redeem(req, originalPath)
 
     reqf = req.post(
         "https://api-badgerp.svc.ms/v1.0/token",
@@ -242,39 +214,13 @@ def getFiles(originalPath, req=None, layers=0, _id=0):
     if "token" not in authData or "authScheme" not in authData:
         raise ValueError(f"获取 Badger Token 失败: {reqf.text[:200]}")
 
-    drives = relativeFolder.split("!")[0]
-    postData = """--{}
-Content-Disposition: form-data;name=data
-Prefer: HonorNonIndexedQueriesWarningMayFailRandomly, allowthrottleablequeries, Include-Feature=AddToOneDrive;Vault
-X-ClientService-ClientTag: ODC Web
-Application: ODC Web
-Scenario: BrowseFiles
-ScenarioType: AUO
-X-HTTP-Method-Override: GET
-Content-Type: application/json
-Authorization: {} {}
-
-
---{}--""".format(
-        DEVICE_CODE, authData["authScheme"], authData["token"], DEVICE_CODE
-    ).replace("\n", "\r\n")
-
-    # share → driveitem（独立 headers；若是单文件分享则直接返回）
-    reqUrl = "https://my.microsoftpersonalcontent.com/_api/v2.0/shares/u!{}/driveitem".format(
-        redeem
+    share_url = (
+        f"https://my.microsoftpersonalcontent.com/_api/v2.0/shares/u!{redeem}/driveitem"
     )
     share_headers = _build_auth_headers(authData, prefer="autoredeem")
-    reqf = req.post(
-        reqUrl,
-        data=postData.encode("utf-8"),
-        headers=share_headers,
-        timeout=REQUEST_TIMEOUT,
-    )
+    reqf = req.get(share_url, headers=share_headers, timeout=REQUEST_TIMEOUT)
     reqf.raise_for_status()
-    try:
-        share_item = reqf.json()
-    except ValueError:
-        share_item = {}
+    share_item = reqf.json()
 
     if isinstance(share_item, dict) and "folder" not in share_item:
         single_url = _download_url(share_item)
@@ -289,7 +235,14 @@ Authorization: {} {}
                 }
             ]
 
-    return _list_folder_children(req, authData, drives, relativeFolder, postData, layers)
+    item_id = share_item.get("id")
+    drive_id = (share_item.get("parentReference") or {}).get("driveId")
+    if not drive_id and item_id and "!" in item_id:
+        drive_id = item_id.split("!", 1)[0]
+    if not drive_id or not item_id:
+        raise ValueError("无法从 shares/driveitem 响应中解析 driveId 或 itemId")
+
+    return _list_folder_children(req, authData, drive_id, item_id, layers)
 
 
 def get_onedrive_files_list(share_url):

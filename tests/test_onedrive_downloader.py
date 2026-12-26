@@ -17,11 +17,16 @@ import send_to_aria2 as aria2
 
 
 class FakeResponse:
-    def __init__(self, url="", json_data=None, status_code=200, text=""):
+    def __init__(self, url="", json_data=None, status_code=200, text="", headers=None):
         self.url = url
         self._json_data = json_data
         self.status_code = status_code
+        self.headers = headers or {}
         self.text = text or (json.dumps(json_data) if json_data is not None else "")
+
+    @property
+    def is_redirect(self):
+        return self.status_code in (301, 302, 303, 307, 308) and "Location" in self.headers
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -39,26 +44,31 @@ class TestOneDriveDownloader(unittest.TestCase):
         self.assertNotIn("Accept-Encoding", headers)
         self.assertEqual(headers["Authorization"], "Bearer tok")
 
-    def test_extract_relative_folder_trailing_slash(self):
-        self.assertEqual(od._extract_relative_folder("ABC123!101", False), "ABC123!101/")
-        self.assertEqual(
-            od._extract_relative_folder("ABC123!101/Documents/sub", False),
-            "ABC123!101/Documents/",
+    def test_resolve_redeem_stops_before_onedrive_live(self):
+        session = mock.Mock()
+        session.get.return_value = FakeResponse(
+            status_code=301,
+            headers={
+                "Location": "https://onedrive.live.com/:f:/g/personal/ABC/xyz?migratedtospo=true&redeem=R123"
+            },
         )
-        self.assertEqual(
-            od._extract_relative_folder("ABC123!101/Shared Documents/sub", True),
-            "ABC123!101/Shared Documents/",
-        )
+        redeem = od._resolve_redeem(session, "https://1drv.ms/f/c/abc")
+        self.assertEqual(redeem, "R123")
+        self.assertEqual(session.get.call_count, 1)
+        self.assertFalse(session.get.call_args.kwargs.get("allow_redirects"))
 
     def test_single_file_share_link(self):
         session = mock.Mock()
-        session.get.return_value = FakeResponse(
-            url="https://onedrive.live.com/personal/u/AllItems.aspx?id=ABC!1/video.mp4&redeem=R1"
+        session.post.return_value = FakeResponse(
+            json_data={"authScheme": "badger", "token": "T1"}
         )
 
-        def fake_post(url, data=None, headers=None, timeout=None):
-            if "api-badgerp.svc.ms/v1.0/token" in url:
-                return FakeResponse(json_data={"authScheme": "bearer", "token": "T1"})
+        def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+            if "1drv.ms" in url:
+                return FakeResponse(
+                    status_code=301,
+                    headers={"Location": "https://onedrive.live.com/:v:/g/personal/ABC/x?redeem=R1"},
+                )
             if "/shares/u!R1/driveitem" in url:
                 return FakeResponse(
                     json_data={
@@ -67,9 +77,9 @@ class TestOneDriveDownloader(unittest.TestCase):
                         "@microsoft.graph.downloadUrl": "https://dl/video.mp4",
                     }
                 )
-            raise AssertionError(f"unexpected children request: {url}")
+            raise AssertionError(f"unexpected GET: {url}")
 
-        session.post.side_effect = fake_post
+        session.get.side_effect = fake_get
         files = od.getFiles("https://1drv.ms/v/s!abc", req=session)
         self.assertEqual(len(files), 1)
         self.assertEqual(files[0]["name"], "video.mp4")
@@ -78,17 +88,26 @@ class TestOneDriveDownloader(unittest.TestCase):
 
     def test_recursion_pagination_and_rel_path(self):
         session = mock.Mock()
-        session.get.return_value = FakeResponse(
-            url="https://onedrive.live.com/personal/u/AllItems.aspx?id=ABC!1/root&redeem=R1"
+        session.post.return_value = FakeResponse(
+            json_data={"authScheme": "badger", "token": "T1"}
         )
-        post_calls = []
+        get_calls = []
 
-        def fake_post(url, data=None, headers=None, timeout=None):
-            post_calls.append((url, timeout))
-            if "api-badgerp.svc.ms/v1.0/token" in url:
-                return FakeResponse(json_data={"authScheme": "bearer", "token": "T1"})
+        def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+            get_calls.append((url, timeout))
+            if "1drv.ms" in url:
+                return FakeResponse(
+                    status_code=301,
+                    headers={"Location": "https://onedrive.live.com/:f:/g/personal/ABC/x?redeem=R1"},
+                )
             if "/shares/u!R1/driveitem" in url:
-                return FakeResponse(json_data={"id": "ABC!1", "folder": {}})
+                return FakeResponse(
+                    json_data={
+                        "id": "ABC!1",
+                        "parentReference": {"driveId": "ABC"},
+                        "folder": {},
+                    }
+                )
             if "page=2" in url:
                 return FakeResponse(
                     json_data={
@@ -105,6 +124,7 @@ class TestOneDriveDownloader(unittest.TestCase):
                         ]
                     }
                 )
+            self.assertNotIn("orderby=", url)
             return FakeResponse(
                 json_data={
                     "value": [
@@ -114,12 +134,12 @@ class TestOneDriveDownloader(unittest.TestCase):
                 }
             )
 
-        session.post.side_effect = fake_post
+        session.get.side_effect = fake_get
         files = od.getFiles("https://1drv.ms/f/s!abc", req=session)
         self.assertEqual([f["rel_path"] for f in files], ["sub/dup.zip", "dup.zip"])
-        self.assertEqual(len([u for u, _ in post_calls if "api-badgerp" in u]), 1)
-        self.assertEqual(len([u for u, _ in post_calls if "/shares/" in u]), 1)
-        self.assertTrue(all(t == od.REQUEST_TIMEOUT for _, t in post_calls))
+        self.assertEqual(session.post.call_count, 1)
+        self.assertEqual(len([u for u, _ in get_calls if "/shares/" in u]), 1)
+        self.assertTrue(all(t == od.REQUEST_TIMEOUT for _, t in get_calls))
 
     def test_cache_cleared_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
