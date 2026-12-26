@@ -76,7 +76,6 @@ def _build_auth_headers(auth_data, prefer=None):
     """每次请求独立构建 auth 头，绝不污染 BASE_HEADERS。"""
     headers = {
         "Accept": "*/*",
-        "Accept-Encoding": "gzip, deflate, br, zstd",
         "Accept-Language": "zh-HK,zh-TW;q=0.5",
         "Connection": "keep-alive",
         "Content-Type": f"multipart/form-data;boundary={DEVICE_CODE}",
@@ -106,6 +105,31 @@ def _download_url(item):
     )
 
 
+def _extract_relative_folder(root_folder, is_sharepoint):
+    """从 id 参数中提取目录路径，保证末尾带 '/'。"""
+    target = "Shared Documents" if is_sharepoint else "Documents"
+    parts = root_folder.split("/")
+    selected = []
+    for part in parts:
+        selected.append(part)
+        if part == target:
+            break
+    relative = "/".join(selected)
+    if relative and not relative.endswith("/"):
+        relative += "/"
+    return relative
+
+
+def _build_sub_url(redirect_url, sub_query):
+    """仅基于 scheme/netloc/path 构造子目录 AllItems.aspx URL，避免 query 中的 '/' 截断路径。"""
+    split_url = urllib.parse.urlsplit(redirect_url)
+    parent_path = split_url.path.rsplit("/", 1)[0]
+    new_path = f"{parent_path}/AllItems.aspx" if parent_path else "/AllItems.aspx"
+    return urllib.parse.urlunsplit(
+        (split_url.scheme, split_url.netloc, new_path, urllib.parse.urlencode(sub_query), "")
+    )
+
+
 def getFiles(originalPath, req=None, layers=0, _id=0):
     fileCount = 0
     isSharepoint = "-my" not in originalPath
@@ -123,23 +147,8 @@ def getFiles(originalPath, req=None, layers=0, _id=0):
     if "id" not in query:
         raise ValueError("跳转链接中缺少 id 参数，无法定位文件夹")
 
-    redirectSplitURL = redirectURL.split("/")
-
-    relativeFolder = ""
     rootFolder = query["id"]
-    for i in rootFolder.split("/"):
-        if isSharepoint:
-            if i != "Shared Documents":
-                relativeFolder += i + "/"
-            else:
-                relativeFolder += i
-                break
-        else:
-            if i != "Documents":
-                relativeFolder += i + "/"
-            else:
-                relativeFolder += i
-                break
+    relativeFolder = _extract_relative_folder(rootFolder, isSharepoint)
 
     reqf = req.post(
         "https://api-badgerp.svc.ms/v1.0/token",
@@ -182,13 +191,14 @@ Authorization: {} {}
     )
     print("ok")
 
-    # 列目录 children
+    # 列目录 children（对已解码路径做 URL 编码，避免 #/?/空格 等字符破坏请求 URL）
+    encoded_folder = urllib.parse.quote(relativeFolder, safe="/!:")
     reqUrl = (
         "https://my.microsoftpersonalcontent.com/_api/v2.0/drives/{}/items/{}children"
         "?%24top=100&orderby=folder%2Cname&%24expand=thumbnails%2Ctags"
         "&select=*%2Cocr%2CwebDavUrl%2CsharepointIds%2CisRestricted%2CcommentSettings"
         "%2CspecialFolder%2CcontainingDrivePolicyScenarioViewpoint&ump=1"
-    ).format(drives.lower(), relativeFolder)
+    ).format(drives.lower(), encoded_folder)
 
     print(reqUrl)
     list_headers = _build_auth_headers(authData)
@@ -227,11 +237,7 @@ Authorization: {} {}
             sub_query["id"] = os.path.join(sub_query["id"], item.get("name")).replace(
                 "\\", "/"
             )
-            sub_url = (
-                "/".join(redirectSplitURL[:-1])
-                + "/AllItems.aspx?"
-                + urllib.parse.urlencode(sub_query)
-            )
+            sub_url = _build_sub_url(redirectURL, sub_query)
             # 同一分享任务内复用 session；headers 每次重建，不污染
             sub_files = getFiles(sub_url, req, layers + 1)
             fileCount += len(sub_files)

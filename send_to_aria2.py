@@ -14,8 +14,14 @@ TEMP_JSON_PATH = CACHE_DIR / 'tmp.json'
 def load_config():
     """加载配置文件"""
     if CONFIG_FILE.exists():
-        with CONFIG_FILE.open('r', encoding='utf-8-sig') as f:
-            return json.load(f)
+        try:
+            with CONFIG_FILE.open('r', encoding='utf-8-sig') as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+            print(f"警告：配置文件格式无效 ({CONFIG_FILE})，已忽略")
+        except (json.JSONDecodeError, OSError) as e:
+            print(f"警告：读取配置文件失败 ({CONFIG_FILE}): {e}")
     return None
 
 def save_config(config):
@@ -25,7 +31,7 @@ def save_config(config):
     
     if CONFIG_FILE.exists():
         backup_path = CONFIG_FILE.with_suffix('.json.bak')
-        CONFIG_FILE.rename(backup_path)
+        CONFIG_FILE.replace(backup_path)
         print(f"已备份旧配置到 {backup_path}")
     
     with CONFIG_FILE.open('w', encoding='utf-8') as f:
@@ -97,7 +103,7 @@ def parse_downloads():
         with TEMP_JSON_PATH.open('r', encoding='utf-8') as f:
             data = json.load(f)
             
-        for idx, item in enumerate(data):
+        for idx, item in enumerate(data, start=1):
             name = item['name'].strip()
             url = item['raw_url'].strip()
             size = item['size']

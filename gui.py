@@ -14,11 +14,11 @@ import requests
 from version import __version__
 
 class TextRedirector:
-    def __init__(self, text_func):
+    def __init__(self, text_func, original_stdout, original_stderr):
         self._text_func = text_func
         self._buffer = ""
-        self._original_stdout = sys.stdout
-        self._original_stderr = sys.stderr
+        self._original_stdout = original_stdout
+        self._original_stderr = original_stderr
 
     def write(self, text):
         self._buffer += text
@@ -59,10 +59,12 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         
-        # 只在GUI模式下重定向输出
-        if not sys.stdout.isatty():  # 检查是否在终端中运行
-            sys.stdout = TextRedirector(self.show_status)
-            sys.stderr = TextRedirector(self.show_status)
+        # 只在GUI模式下重定向输出（兼容 Windows 无控制台打包模式下 sys.stdout 为 None）
+        orig_stdout, orig_stderr = sys.stdout, sys.stderr
+        if orig_stdout is None or not orig_stdout.isatty():
+            sys.stdout = TextRedirector(self.show_status, orig_stdout, orig_stderr)
+        if orig_stderr is None or not orig_stderr.isatty():
+            sys.stderr = TextRedirector(self.show_status, orig_stdout, orig_stderr)
         
         # 使用version.py中定义的版本号
         self.version = f"v{__version__}"
