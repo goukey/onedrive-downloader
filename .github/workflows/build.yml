@@ -7,7 +7,28 @@ on:
       - 'v*'
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python 3.10
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.10'
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+
+    - name: Run unit tests
+      env:
+        QT_QPA_PLATFORM: offscreen
+      run: python -m unittest discover -s tests -v
+
   build-windows:
+    needs: test
     runs-on: windows-latest
     steps:
     - uses: actions/checkout@v4
@@ -21,20 +42,16 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
-        pip install nuitka ordered-set zstandard
+        pip install "nuitka>=2.5,<3" "ordered-set>=4.1,<5" "zstandard>=0.22,<1"
     
     - name: Build Windows executable
       run: |
-        # 创建缓存目录并下载 Dependency Walker
-        $depCachePath = "$env:LOCALAPPDATA\Nuitka\Nuitka\Cache\downloads\depends\x86_64"
-        New-Item -Path $depCachePath -ItemType Directory -Force
-        Invoke-WebRequest -Uri "https://dependencywalker.com/depends22_x64.zip" -OutFile "$depCachePath\depends22_x64.zip"
-        Expand-Archive -Path "$depCachePath\depends22_x64.zip" -DestinationPath $depCachePath -Force
-
         python -m nuitka `
+          --assume-yes-for-downloads `
           --windows-console-mode=disable `
           --onefile `
           --enable-plugin=pyqt6 `
+          --include-package-data=certifi `
           --windows-icon-from-ico=assets/icon.ico `
           --follow-imports `
           --output-dir=build `
@@ -48,7 +65,8 @@ jobs:
         path: build/OneDrive-Downloader-Windows.exe
 
   build-linux:
-    runs-on: ubuntu-latest
+    needs: test
+    runs-on: ubuntu-22.04
     steps:
     - uses: actions/checkout@v4
     
@@ -66,13 +84,15 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
-        pip install nuitka ordered-set zstandard
+        pip install "nuitka>=2.5,<3" "ordered-set>=4.1,<5" "zstandard>=0.22,<1"
     
     - name: Build Linux executable
       run: |
         python -m nuitka \
+          --assume-yes-for-downloads \
           --onefile \
           --enable-plugin=pyqt6 \
+          --include-package-data=certifi \
           --linux-icon=assets/icon-256.png \
           --include-package=requests \
           --follow-imports \
