@@ -1,6 +1,6 @@
 [package]
 name = "onedrive-downloader"
-version = "3.0.0"
+version = "4.0.0"
 description = "OneDrive 个人版分享链接批量下载器 (Tauri v2 + Rust)"
 authors = ["goukey"]
 edition = "2021"
