@@ -8,27 +8,18 @@ ui_config.json
 *.bak
 *.log
 
-# Python
+# Rust / Tauri 构建产物
+src-tauri/target/
+src-tauri/gen/
+
+# Python 环境与缓存（切分支时本地保留）
+venv/
+.venv/
 __pycache__/
 *.py[cod]
-*$py.class
-.pytest_cache/
-.coverage
 
 # IDE & OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
-
-# Nuitka / 打包构建文件
-build/
-dist/
-*.build/
-*.dist/
-*.onefile-build/
-nuitka-crash-report.xml
-
-# Python 虚拟环境
-venv/
-.venv/

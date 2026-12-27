@@ -1,0 +1,25 @@
+[package]
+name = "onedrive-downloader"
+version = "4.0.0"
+description = "OneDrive 个人版分享链接批量下载器 (Tauri v2 + Rust)"
+authors = ["goukey"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["image-png"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "deflate"] }
+tokio = { version = "1", features = ["time", "fs", "io-util", "sync"] }
+url = "2"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
