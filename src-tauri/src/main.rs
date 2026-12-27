@@ -8,7 +8,10 @@ use config::{Aria2Config, UiConfig};
 use onedrive::FileItem;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use tauri::{AppHandle, Emitter};
+use tauri::{image::Image, AppHandle, Emitter, Window};
+
+const LIGHT_ICON_PNG: &[u8] = include_bytes!("../../assets/light/icon-256.png");
+const DARK_ICON_PNG: &[u8] = include_bytes!("../../assets/dark/icon-256.png");
 
 #[derive(Debug, Deserialize)]
 struct PushTask {
@@ -122,6 +125,19 @@ fn save_ui_config(cfg: UiConfig) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_app_icon(window: Window, theme: String) -> Result<(), String> {
+    let bytes = if theme == "dark" {
+        DARK_ICON_PNG
+    } else {
+        LIGHT_ICON_PNG
+    };
+    let icon = Image::from_bytes(bytes).map_err(|e| format!("解码图标失败: {e}"))?;
+    window
+        .set_icon(icon)
+        .map_err(|e| format!("切换窗口图标失败: {e}"))
+}
+
+#[tauri::command]
 fn write_export_file(path: String, content: String) -> Result<(), String> {
     fs::write(&path, content).map_err(|e| format!("写入导出文件失败: {e}"))
 }
@@ -137,6 +153,7 @@ fn main() {
             save_aria2_config,
             load_ui_config,
             save_ui_config,
+            set_app_icon,
             write_export_file,
         ])
         .run(tauri::generate_context!())

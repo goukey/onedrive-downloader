@@ -66,6 +66,9 @@ function applyTheme(theme, save = false) {
   const resolved = resolveTheme(theme);
   document.documentElement.setAttribute("data-theme", resolved);
   brandIcon.src = resolved === "dark" ? "icons/dark.png" : "icons/light.png";
+  invoke("set_app_icon", { theme: resolved }).catch((err) => {
+    appendLog(`切换任务栏图标失败: ${err}`);
+  });
   if (save) {
     invoke("save_ui_config", { cfg: { icon_theme: theme } }).catch((err) => {
       appendLog(`保存界面设置失败: ${err}`);
