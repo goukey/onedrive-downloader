@@ -487,6 +487,45 @@ input:disabled {
   padding: 7px 11px;
 }
 
+.btn-xs {
+  padding: 5px 10px;
+  font-size: 11.5px;
+  margin-right: 8px;
+}
+
+.btn-xs.active {
+  background: var(--primary-soft);
+  color: var(--primary-soft-text);
+  border-color: var(--primary);
+}
+
+.btn-danger {
+  background: var(--err-bg);
+  color: var(--err-text);
+  border: 1px solid var(--error);
+}
+
+.btn-danger:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.group-row {
+  background: var(--header-bg) !important;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.group-row td {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .btn-primary {
   background: var(--primary);
   color: #ffffff;
@@ -666,7 +705,7 @@ input:disabled {
 
 .search-ic {
   position: absolute;
-  left: 9px;
+  left: 63px;
   width: 13px;
   height: 13px;
   color: var(--text-muted);

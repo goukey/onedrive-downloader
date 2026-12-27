@@ -2,14 +2,23 @@
 
 mod aria2;
 mod config;
+mod downloader;
 mod onedrive;
 
 use config::{Aria2Config, HistoryEntry, UiConfig};
+use downloader::DownloadSummary;
 use onedrive::FileItem;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{image::Image, AppHandle, Emitter, Window};
+use tauri::{image::Image, AppHandle, Emitter, State, Window};
+
+struct DownloadState {
+    cancel: Mutex<Option<Arc<AtomicBool>>>,
+}
 
 const LIGHT_ICON_PNG: &[u8] = include_bytes!("../../assets/light/icon-256.png");
 const DARK_ICON_PNG: &[u8] = include_bytes!("../../assets/dark/icon-256.png");
@@ -208,17 +217,58 @@ fn set_app_icon(window: Window, theme: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn start_builtin_download(
+    app: AppHandle,
+    state: State<'_, DownloadState>,
+    tasks: Vec<PushTask>,
+    dir: String,
+) -> Result<DownloadSummary, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut guard = state.cancel.lock().map_err(|_| "锁状态异常".to_string())?;
+        *guard = Some(cancel.clone());
+    }
+    let pairs = tasks.into_iter().map(|t| (t.row, t.item)).collect();
+    let res = downloader::download_batch(app, pairs, PathBuf::from(dir), cancel).await;
+    if let Ok(mut guard) = state.cancel.lock() {
+        *guard = None;
+    }
+    res
+}
+
+#[tauri::command]
+fn cancel_builtin_download(state: State<'_, DownloadState>) -> Result<(), String> {
+    if let Ok(guard) = state.cancel.lock() {
+        if let Some(flag) = guard.as_ref() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    downloader::open_folder(&path)
+}
+
+#[tauri::command]
 fn write_export_file(path: String, content: String) -> Result<(), String> {
     fs::write(&path, content).map_err(|e| format!("写入导出文件失败: {e}"))
 }
 
 fn main() {
     tauri::Builder::default()
+        .manage(DownloadState {
+            cancel: Mutex::new(None),
+        })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             fetch_files,
             test_aria2,
             push_to_aria2,
+            start_builtin_download,
+            cancel_builtin_download,
+            open_folder,
             load_aria2_config,
             save_aria2_config,
             load_ui_config,

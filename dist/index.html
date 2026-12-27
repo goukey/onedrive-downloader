@@ -138,8 +138,9 @@
             </button>
           </div>
           <div class="search-wrap">
+            <button id="groupToggleBtn" class="btn btn-secondary btn-xs" title="按文件夹分组视图">分组</button>
             <svg class="search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <input id="searchInput" class="search-input" type="text" placeholder="筛选文件名..." />
+            <input id="searchInput" class="search-input" type="text" placeholder="筛选文件名... (Ctrl+F)" />
             <button id="searchClearBtn" class="search-clear hidden" title="清除筛选">×</button>
           </div>
         </div>
@@ -171,19 +172,28 @@
           <button id="selectAllBtn" class="btn btn-secondary" disabled>全选</button>
           <span id="selectionSummary" class="muted">未选择文件</span>
           <div class="spacer"></div>
+          <button id="openDirBtn" class="btn btn-secondary btn-compact hidden" title="打开下载目录">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            打开目录
+          </button>
+          <button id="cancelDlBtn" class="btn btn-danger btn-compact hidden">取消下载</button>
           <div class="export-wrap">
             <button id="exportBtn" class="btn btn-outline-success" disabled>
               <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              导出直链 ▾
+              导出 ▾
             </button>
             <div id="exportMenu" class="export-menu hidden">
               <button data-format="txt">导出为纯文本清单 (.txt)</button>
               <button data-format="aria2">导出为 Aria2 输入文件 (aria2c -i)</button>
             </div>
           </div>
-          <button id="pushBtn" class="btn btn-primary" disabled>
+          <button id="pushBtn" class="btn btn-secondary" disabled>
             <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-            推送到 Aria2
+            推送 Aria2
+          </button>
+          <button id="directDlBtn" class="btn btn-primary" disabled>
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            直接下载
           </button>
         </div>
       </section>

@@ -24,6 +24,8 @@ pub struct Aria2Config {
 pub struct UiConfig {
     #[serde(default = "default_icon_theme")]
     pub icon_theme: String,
+    #[serde(default)]
+    pub download_dir: String,
 }
 
 fn default_icon_theme() -> String {
@@ -34,6 +36,7 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             icon_theme: default_icon_theme(),
+            download_dir: String::new(),
         }
     }
 }

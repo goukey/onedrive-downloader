@@ -26,6 +26,7 @@ const testRpcBtn = document.getElementById("testRpcBtn");
 
 const expirePill = document.getElementById("expirePill");
 const refreshBtn = document.getElementById("refreshBtn");
+const groupToggleBtn = document.getElementById("groupToggleBtn");
 const searchInput = document.getElementById("searchInput");
 const searchClearBtn = document.getElementById("searchClearBtn");
 const fileTbody = document.getElementById("fileTbody");
@@ -33,9 +34,12 @@ const skeletonWrap = document.getElementById("skeletonWrap");
 const emptyState = document.getElementById("emptyState");
 const selectAllBtn = document.getElementById("selectAllBtn");
 const selectionSummary = document.getElementById("selectionSummary");
+const openDirBtn = document.getElementById("openDirBtn");
+const cancelDlBtn = document.getElementById("cancelDlBtn");
 const exportBtn = document.getElementById("exportBtn");
 const exportMenu = document.getElementById("exportMenu");
 const pushBtn = document.getElementById("pushBtn");
+const directDlBtn = document.getElementById("directDlBtn");
 
 const themeSelect = document.getElementById("themeSelect");
 const brandIcon = document.getElementById("brandIcon");
@@ -61,6 +65,12 @@ let ignoredClipboardUrl = "";
 let expireAtMs = 0;
 let expireTimer = null;
 let lastFetchedUrl = "";
+let uiDownloadDir = "";
+let isGrouped = false;
+let collapsedDirs = new Set();
+let dlTotalBytes = 0;
+let dlBytesByRow = new Map();
+let currentIconTheme = "auto";
 
 const LINK_PREFIX = "https://1drv.ms/";
 const LINK_TTL_MS = 60 * 60 * 1000;
@@ -144,6 +154,7 @@ function resolveTheme(theme) {
 }
 
 function applyTheme(theme, save = false) {
+  currentIconTheme = theme;
   const resolved = resolveTheme(theme);
   document.documentElement.setAttribute("data-theme", resolved);
   brandIcon.src = resolved === "dark" ? "icons/dark.png" : "icons/light.png";
@@ -151,7 +162,9 @@ function applyTheme(theme, save = false) {
     appendLog(`切换任务栏图标失败: ${err}`);
   });
   if (save) {
-    invoke("save_ui_config", { cfg: { icon_theme: theme } }).catch((err) => {
+    invoke("save_ui_config", {
+      cfg: { icon_theme: theme, download_dir: uiDownloadDir },
+    }).catch((err) => {
       appendLog(`保存界面设置失败: ${err}`);
     });
   }
@@ -218,9 +231,11 @@ function setBusy(busy) {
     selectAllBtn.disabled = true;
     exportBtn.disabled = true;
     pushBtn.disabled = true;
+    directDlBtn.disabled = true;
     exportMenu.classList.add("hidden");
   } else {
     skeletonWrap.classList.add("hidden");
+    cancelDlBtn.classList.add("hidden");
     progressTrack.classList.add("hidden");
     progressBar.classList.remove("indeterminate");
     progressBar.style.width = "0%";
@@ -283,6 +298,7 @@ function updateSelectionSummary() {
       : "全选";
   exportBtn.disabled = isBusy || !hasChecked;
   pushBtn.disabled = isBusy || !hasChecked;
+  directDlBtn.disabled = isBusy || !hasChecked;
 
   if (total === 0) {
     selectionSummary.textContent = "未选择文件";
@@ -305,6 +321,90 @@ function setStatusCell(row, text, kind = "muted") {
   }
 }
 
+function createFileRow(idx) {
+  const item = filesData[idx];
+  const tr = document.createElement("tr");
+  const fullPath = item.rel_path || item.name || "unnamed";
+  const { dir, name } = splitPath(fullPath);
+
+  const tdCheck = document.createElement("td");
+  tdCheck.className = "col-check";
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.checked = checkedRows.has(idx);
+  cb.addEventListener("change", () => {
+    if (cb.checked) checkedRows.add(idx);
+    else checkedRows.delete(idx);
+    updateSelectionSummary();
+  });
+  tdCheck.appendChild(cb);
+
+  const tdName = document.createElement("td");
+  const fileCell = document.createElement("div");
+  fileCell.className = "file-cell";
+  fileCell.innerHTML = fileIconSvg(fileCategory(name));
+  if (dir && !isGrouped) {
+    const dirBadge = document.createElement("span");
+    dirBadge.className = "dir-badge";
+    dirBadge.textContent = dir;
+    fileCell.appendChild(dirBadge);
+  }
+  const nameSpan = document.createElement("span");
+  nameSpan.className = "file-name";
+  nameSpan.textContent = name;
+  nameSpan.title = fullPath;
+  fileCell.appendChild(nameSpan);
+  tdName.appendChild(fileCell);
+
+  const tdSize = document.createElement("td");
+  tdSize.className = "col-size";
+  tdSize.textContent = formatSize(item.size || 0);
+
+  const st = rowStatuses[idx] || { text: "待处理", kind: "muted" };
+  const tdStatus = document.createElement("td");
+  tdStatus.className = "col-status";
+  const pill = document.createElement("span");
+  pill.id = `status-pill-${idx}`;
+  pill.className = `status-pill ${st.kind}`;
+  pill.textContent = st.text;
+  pill.title = st.text;
+  tdStatus.appendChild(pill);
+
+  const tdOp = document.createElement("td");
+  tdOp.className = "col-op";
+  const copyBtn = document.createElement("button");
+  copyBtn.className = "copy-link-btn";
+  copyBtn.textContent = "复制";
+  copyBtn.title = "复制直链";
+  copyBtn.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(item.raw_url);
+      copyBtn.textContent = "已复制";
+      copyBtn.classList.add("copied");
+      showToast("已复制直链", "ok");
+      setTimeout(() => {
+        copyBtn.textContent = "复制";
+        copyBtn.classList.remove("copied");
+      }, 1200);
+    } catch (err) {
+      showToast(`复制失败: ${err}`, "err");
+    }
+  });
+  tdOp.appendChild(copyBtn);
+
+  tr.addEventListener("click", (e) => {
+    if (e.target === cb || e.target === copyBtn) return;
+    cb.checked = !cb.checked;
+    if (cb.checked) checkedRows.add(idx);
+    else checkedRows.delete(idx);
+    updateSelectionSummary();
+  });
+
+  tr.append(tdCheck, tdName, tdSize, tdStatus, tdOp);
+  return tr;
+}
+
 function renderTable() {
   fileTbody.innerHTML = "";
   const keyword = searchInput.value.trim();
@@ -313,89 +413,52 @@ function renderTable() {
   emptyState.classList.toggle("hidden", filesData.length > 0 || !skeletonWrap.classList.contains("hidden"));
   updateSortIndicators();
 
+  if (!isGrouped) {
+    visible.forEach((idx) => fileTbody.appendChild(createFileRow(idx)));
+    return;
+  }
+
+  const groups = new Map();
   visible.forEach((idx) => {
-    const item = filesData[idx];
-    const tr = document.createElement("tr");
-    const fullPath = item.rel_path || item.name || "unnamed";
-    const { dir, name } = splitPath(fullPath);
-
-    const tdCheck = document.createElement("td");
-    tdCheck.className = "col-check";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = checkedRows.has(idx);
-    cb.addEventListener("change", () => {
-      if (cb.checked) checkedRows.add(idx);
-      else checkedRows.delete(idx);
-      updateSelectionSummary();
-    });
-    tdCheck.appendChild(cb);
-
-    const tdName = document.createElement("td");
-    const fileCell = document.createElement("div");
-    fileCell.className = "file-cell";
-    fileCell.innerHTML = fileIconSvg(fileCategory(name));
-    if (dir) {
-      const dirBadge = document.createElement("span");
-      dirBadge.className = "dir-badge";
-      dirBadge.textContent = dir;
-      fileCell.appendChild(dirBadge);
-    }
-    const nameSpan = document.createElement("span");
-    nameSpan.className = "file-name";
-    nameSpan.textContent = name;
-    nameSpan.title = fullPath;
-    fileCell.appendChild(nameSpan);
-    tdName.appendChild(fileCell);
-
-    const tdSize = document.createElement("td");
-    tdSize.className = "col-size";
-    tdSize.textContent = formatSize(item.size || 0);
-
-    const st = rowStatuses[idx] || { text: "待处理", kind: "muted" };
-    const tdStatus = document.createElement("td");
-    tdStatus.className = "col-status";
-    const pill = document.createElement("span");
-    pill.id = `status-pill-${idx}`;
-    pill.className = `status-pill ${st.kind}`;
-    pill.textContent = st.text;
-    pill.title = st.text;
-    tdStatus.appendChild(pill);
-
-    const tdOp = document.createElement("td");
-    tdOp.className = "col-op";
-    const copyBtn = document.createElement("button");
-    copyBtn.className = "copy-link-btn";
-    copyBtn.textContent = "复制";
-    copyBtn.title = "复制直链";
-    copyBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      try {
-        await navigator.clipboard.writeText(item.raw_url);
-        copyBtn.textContent = "已复制";
-        copyBtn.classList.add("copied");
-        showToast("已复制直链", "ok");
-        setTimeout(() => {
-          copyBtn.textContent = "复制";
-          copyBtn.classList.remove("copied");
-        }, 1200);
-      } catch (err) {
-        showToast(`复制失败: ${err}`, "err");
-      }
-    });
-    tdOp.appendChild(copyBtn);
-
-    tr.addEventListener("click", (e) => {
-      if (e.target === cb || e.target === copyBtn) return;
-      cb.checked = !cb.checked;
-      if (cb.checked) checkedRows.add(idx);
-      else checkedRows.delete(idx);
-      updateSelectionSummary();
-    });
-
-    tr.append(tdCheck, tdName, tdSize, tdStatus, tdOp);
-    fileTbody.appendChild(tr);
+    const { dir } = splitPath(filesData[idx].rel_path || filesData[idx].name || "");
+    const key = dir || "根目录";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(idx);
   });
+
+  for (const [dirKey, rows] of groups.entries()) {
+    const gtr = document.createElement("tr");
+    gtr.className = "group-row";
+    const gcbTd = document.createElement("td");
+    gcbTd.className = "col-check";
+    const gcb = document.createElement("input");
+    gcb.type = "checkbox";
+    gcb.checked = rows.every((r) => checkedRows.has(r));
+    gcb.addEventListener("change", () => {
+      rows.forEach((r) => (gcb.checked ? checkedRows.add(r) : checkedRows.delete(r)));
+      renderTable();
+      updateSelectionSummary();
+    });
+    gcbTd.appendChild(gcb);
+
+    const gtd = document.createElement("td");
+    gtd.colSpan = 4;
+    const isCollapsed = collapsedDirs.has(dirKey);
+    const groupSize = rows.reduce((s, r) => s + (filesData[r].size || 0), 0);
+    gtd.innerHTML = `<span class="group-title">${isCollapsed ? "▸" : "▾"} ${dirKey} (${rows.length} · ${formatSize(groupSize)})</span>`;
+    gtd.addEventListener("click", () => {
+      if (collapsedDirs.has(dirKey)) collapsedDirs.delete(dirKey);
+      else collapsedDirs.add(dirKey);
+      renderTable();
+    });
+
+    gtr.append(gcbTd, gtd);
+    fileTbody.appendChild(gtr);
+
+    if (!isCollapsed) {
+      rows.forEach((idx) => fileTbody.appendChild(createFileRow(idx)));
+    }
+  }
 }
 
 async function handleFetch(overrideUrl = null) {
@@ -582,6 +645,61 @@ async function handleExport(format) {
   }
 }
 
+async function handleDirectDownload() {
+  if (checkedRows.size === 0) return;
+  try {
+    const selectedDir = await dialog.open({
+      directory: true,
+      multiple: false,
+      defaultPath: uiDownloadDir || undefined,
+      title: "选择下载保存目录",
+    });
+    if (!selectedDir || typeof selectedDir !== "string") return;
+    uiDownloadDir = selectedDir;
+    openDirBtn.classList.remove("hidden");
+    invoke("save_ui_config", {
+      cfg: { icon_theme: currentIconTheme, download_dir: uiDownloadDir },
+    }).catch(() => {});
+
+    const tasks = Array.from(checkedRows)
+      .sort((a, b) => a - b)
+      .map((row) => ({ row, item: filesData[row] }));
+
+    dlTotalBytes = tasks.reduce((s, t) => s + (t.item.size || 0), 0);
+    dlBytesByRow = new Map();
+    succeededRows = new Set();
+
+    setBusy(true);
+    cancelDlBtn.classList.remove("hidden");
+    progressTrack.classList.remove("hidden");
+    progressBar.classList.remove("indeterminate");
+    progressBar.style.width = "0%";
+    appendLog(`开始内置下载 ${tasks.length} 个文件到: ${selectedDir}`);
+
+    const summary = await invoke("start_builtin_download", {
+      tasks,
+      dir: selectedDir,
+    });
+    if (summary.cancelled) {
+      appendLog(`已取消下载（完成 ${summary.success}，失败 ${summary.fail}）`);
+      showToast("下载已取消（下次可断点续传）", "info");
+    } else {
+      const msg = `下载完成：成功 ${summary.success}，失败 ${summary.fail}`;
+      appendLog(msg);
+      showToast(msg, summary.fail > 0 ? "info" : "ok");
+    }
+    for (const row of succeededRows) {
+      checkedRows.delete(row);
+    }
+    renderTable();
+  } catch (err) {
+    appendLog(`内置下载失败: ${err}`);
+    showToast(`下载失败: ${err}`, "err");
+  } finally {
+    setBusy(false);
+  }
+}
+
 function handleSelectAll() {
   const visible = getOrderedVisibleIndices();
   if (visible.length === 0) return;
@@ -651,9 +769,38 @@ async function init() {
     }
   });
 
+  await event.listen("download-progress", (e) => {
+    const { row, downloaded, total, speed_bps, done, cancelled, error } = e.payload;
+    if (cancelled) {
+      setStatusCell(row, "已取消 (可续传)", "muted");
+      return;
+    }
+    if (error) {
+      setStatusCell(row, `失败: ${error}`, "error");
+      appendLog(`下载失败 [${row + 1}]: ${error}`);
+      return;
+    }
+    dlBytesByRow.set(row, downloaded || 0);
+    if (dlTotalBytes > 0) {
+      let sum = 0;
+      for (const v of dlBytesByRow.values()) sum += v;
+      progressBar.style.width = `${Math.min(100, Math.round((sum / dlTotalBytes) * 100))}%`;
+    }
+    if (done) {
+      succeededRows.add(row);
+      setStatusCell(row, "已下载", "success");
+    } else {
+      const pct = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
+      const spd = speed_bps > 0 ? `${formatSize(speed_bps)}/s` : "...";
+      setStatusCell(row, `${pct}% · ${spd}`, "muted");
+    }
+  });
+
   try {
     const uiCfg = await invoke("load_ui_config");
     const theme = uiCfg?.icon_theme || "auto";
+    uiDownloadDir = uiCfg?.download_dir || "";
+    if (uiDownloadDir) openDirBtn.classList.remove("hidden");
     themeSelect.value = theme;
     applyTheme(theme, false);
   } catch {
@@ -692,6 +839,45 @@ async function init() {
   });
 
   linkInput.addEventListener("input", updateLinkValidation);
+  linkInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !fetchBtn.disabled) {
+      handleFetch();
+    }
+  });
+  groupToggleBtn.addEventListener("click", () => {
+    isGrouped = !isGrouped;
+    groupToggleBtn.classList.toggle("active", isGrouped);
+    renderTable();
+  });
+  openDirBtn.addEventListener("click", () => {
+    if (uiDownloadDir) {
+      invoke("open_folder", { path: uiDownloadDir }).catch((err) => {
+        showToast(`打开目录失败: ${err}`, "err");
+      });
+    }
+  });
+  cancelDlBtn.addEventListener("click", () => {
+    cancelDlBtn.disabled = true;
+    invoke("cancel_builtin_download").finally(() => {
+      cancelDlBtn.disabled = false;
+    });
+  });
+  directDlBtn.addEventListener("click", handleDirectDownload);
+
+  document.addEventListener("keydown", (e) => {
+    const tag = document.activeElement?.tagName;
+    const isInput = tag === "INPUT" || tag === "TEXTAREA";
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      searchInput.focus();
+      searchInput.select();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && !isInput) {
+      if (filesData.length > 0 && !isBusy) {
+        e.preventDefault();
+        handleSelectAll();
+      }
+    }
+  });
   pasteBtn.addEventListener("click", async () => {
     try {
       const text = (await navigator.clipboard.readText()).trim();
