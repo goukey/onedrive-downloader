@@ -7,6 +7,8 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
+    <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
     <div class="app">
       <!-- 顶部品牌栏 -->
       <header class="header">
@@ -32,6 +34,7 @@
 
       <!-- 剪贴板自动检测提示条 -->
       <div id="clipboardBanner" class="clipboard-banner hidden">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
         <span>检测到剪贴板中的 OneDrive 分享链接</span>
         <button id="clipboardUseBtn" class="chip-btn">一键填入并解析</button>
         <button id="clipboardCloseBtn" class="icon-btn" title="忽略">×</button>
@@ -48,14 +51,22 @@
               placeholder="粘贴 OneDrive 个人版短链接，例如 https://1drv.ms/..."
               autocomplete="off"
             />
-            <button id="pasteBtn" class="inline-action" title="从剪贴板粘贴">粘贴</button>
+            <button id="pasteBtn" class="inline-action" title="从剪贴板粘贴">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
+              粘贴
+            </button>
           </div>
-          <button id="historyBtn" class="btn btn-secondary btn-compact" title="解析历史">历史</button>
-          <button id="fetchBtn" class="btn btn-primary" disabled>获取文件列表</button>
+          <button id="historyBtn" class="btn btn-secondary btn-compact" title="解析历史">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+            历史
+          </button>
+          <button id="fetchBtn" class="btn btn-primary" disabled>
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            获取文件列表
+          </button>
         </div>
         <p id="linkHint" class="hint">支持的链接格式：https://1drv.ms/*</p>
 
-        <!-- 历史记录弹层 -->
         <div id="historyPopover" class="popover hidden">
           <div class="popover-head">
             <span>最近解析</span>
@@ -66,9 +77,12 @@
       </section>
 
       <!-- Aria2 配置卡片 -->
-      <section class="card">
+      <section class="card card-compact">
         <div class="row">
-          <label class="section-label" for="rpcInput">Aria2 RPC</label>
+          <div class="rpc-label-wrap">
+            <span id="rpcDot" class="status-dot" title="未测试"></span>
+            <label class="section-label auto-width" for="rpcInput">Aria2 RPC</label>
+          </div>
           <input
             id="rpcInput"
             type="text"
@@ -83,8 +97,14 @@
             placeholder="留空无密码"
             autocomplete="off"
           />
-          <button id="advToggleBtn" class="btn btn-secondary btn-compact">高级</button>
-          <button id="testRpcBtn" class="btn btn-secondary btn-compact">测试连接</button>
+          <button id="advToggleBtn" class="btn btn-secondary btn-compact" title="高级设置">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+            高级
+          </button>
+          <button id="testRpcBtn" class="btn btn-secondary btn-compact" title="测试连接">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+            测试
+          </button>
         </div>
         <div id="advPanel" class="adv-panel hidden">
           <label class="section-label" for="dirInput">保存目录</label>
@@ -112,9 +132,13 @@
           <div class="toolbar-left">
             <span class="section-label auto-width">文件列表</span>
             <span id="expirePill" class="expire-pill hidden"></span>
-            <button id="refreshBtn" class="text-btn hidden">刷新直链</button>
+            <button id="refreshBtn" class="text-btn hidden">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              刷新直链
+            </button>
           </div>
           <div class="search-wrap">
+            <svg class="search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
             <input id="searchInput" class="search-input" type="text" placeholder="筛选文件名..." />
             <button id="searchClearBtn" class="search-clear hidden" title="清除筛选">×</button>
           </div>
@@ -125,14 +149,21 @@
             <thead>
               <tr>
                 <th class="col-check">选择</th>
-                <th>文件名</th>
-                <th class="col-size">大小</th>
-                <th class="col-status">状态</th>
+                <th class="sortable" data-sort="name">文件名 <span class="sort-ind" id="sort-name"></span></th>
+                <th class="col-size sortable" data-sort="size">大小 <span class="sort-ind" id="sort-size"></span></th>
+                <th class="col-status sortable" data-sort="status">状态 <span class="sort-ind" id="sort-status"></span></th>
                 <th class="col-op">操作</th>
               </tr>
             </thead>
             <tbody id="fileTbody"></tbody>
           </table>
+          <div id="skeletonWrap" class="skeleton-wrap hidden">
+            <div class="sk-row"></div>
+            <div class="sk-row"></div>
+            <div class="sk-row"></div>
+            <div class="sk-row"></div>
+            <div class="sk-row"></div>
+          </div>
           <div id="emptyState" class="empty-state">输入分享链接并点击“获取文件列表”</div>
         </div>
 
@@ -141,22 +172,35 @@
           <span id="selectionSummary" class="muted">未选择文件</span>
           <div class="spacer"></div>
           <div class="export-wrap">
-            <button id="exportBtn" class="btn btn-outline-success" disabled>导出直链 ▾</button>
+            <button id="exportBtn" class="btn btn-outline-success" disabled>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              导出直链 ▾
+            </button>
             <div id="exportMenu" class="export-menu hidden">
               <button data-format="txt">导出为纯文本清单 (.txt)</button>
               <button data-format="aria2">导出为 Aria2 输入文件 (aria2c -i)</button>
             </div>
           </div>
-          <button id="pushBtn" class="btn btn-primary" disabled>推送到 Aria2</button>
+          <button id="pushBtn" class="btn btn-primary" disabled>
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+            推送到 Aria2
+          </button>
         </div>
       </section>
 
-      <!-- 进度条与日志卡片 -->
+      <!-- 可折叠底部状态与日志栏 -->
       <section class="card log-card">
         <div id="progressTrack" class="progress-track hidden">
           <div id="progressBar" class="progress-bar"></div>
         </div>
-        <div id="logView" class="log-view"></div>
+        <div class="status-bar">
+          <span id="latestLog" class="latest-log">就绪</span>
+          <button id="logToggleBtn" class="text-btn log-toggle-btn">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span id="logToggleText">展开日志</span>
+          </button>
+        </div>
+        <div id="logView" class="log-view hidden"></div>
       </section>
     </div>
 

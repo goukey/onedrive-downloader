@@ -1,6 +1,7 @@
 const { core, event, dialog } = window.__TAURI__;
 const { invoke } = core;
 
+const toastStack = document.getElementById("toastStack");
 const linkInput = document.getElementById("linkInput");
 const linkHint = document.getElementById("linkHint");
 const pasteBtn = document.getElementById("pasteBtn");
@@ -14,6 +15,7 @@ const clipboardBanner = document.getElementById("clipboardBanner");
 const clipboardUseBtn = document.getElementById("clipboardUseBtn");
 const clipboardCloseBtn = document.getElementById("clipboardCloseBtn");
 
+const rpcDot = document.getElementById("rpcDot");
 const rpcInput = document.getElementById("rpcInput");
 const secretInput = document.getElementById("secretInput");
 const advToggleBtn = document.getElementById("advToggleBtn");
@@ -27,6 +29,7 @@ const refreshBtn = document.getElementById("refreshBtn");
 const searchInput = document.getElementById("searchInput");
 const searchClearBtn = document.getElementById("searchClearBtn");
 const fileTbody = document.getElementById("fileTbody");
+const skeletonWrap = document.getElementById("skeletonWrap");
 const emptyState = document.getElementById("emptyState");
 const selectAllBtn = document.getElementById("selectAllBtn");
 const selectionSummary = document.getElementById("selectionSummary");
@@ -39,11 +42,16 @@ const brandIcon = document.getElementById("brandIcon");
 const updateBadge = document.getElementById("updateBadge");
 const progressTrack = document.getElementById("progressTrack");
 const progressBar = document.getElementById("progressBar");
+const latestLog = document.getElementById("latestLog");
+const logToggleBtn = document.getElementById("logToggleBtn");
+const logToggleText = document.getElementById("logToggleText");
 const logView = document.getElementById("logView");
 
 let filesData = [];
 let checkedRows = new Set();
 let rowStatuses = [];
+let sortKey = null; // "name" | "size" | "status" | null
+let sortDir = 1; // 1 asc, -1 desc
 let isBusy = false;
 let pushTotal = 0;
 let pushDone = 0;
@@ -57,6 +65,18 @@ let lastFetchedUrl = "";
 const LINK_PREFIX = "https://1drv.ms/";
 const LINK_TTL_MS = 60 * 60 * 1000;
 
+function showToast(msg, kind = "info") {
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  toastStack.appendChild(el);
+  requestAnimationFrame(() => el.classList.add("show"));
+  setTimeout(() => {
+    el.classList.remove("show");
+    setTimeout(() => el.remove(), 220);
+  }, 1900);
+}
+
 function nowTime() {
   return new Date().toTimeString().slice(0, 8);
 }
@@ -64,9 +84,16 @@ function nowTime() {
 function appendLog(msg) {
   const line = document.createElement("div");
   line.className = "log-line";
-  line.textContent = `[${nowTime()}] ${msg}`;
+  const text = `[${nowTime()}] ${msg}`;
+  line.textContent = text;
   logView.appendChild(line);
   logView.scrollTop = logView.scrollHeight;
+  latestLog.textContent = text;
+}
+
+function setRpcDot(state, title = "") {
+  rpcDot.className = "status-dot" + (state ? ` ${state}` : "");
+  rpcDot.title = title;
 }
 
 function formatSize(bytes) {
@@ -74,6 +101,34 @@ function formatSize(bytes) {
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(2)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${bytes} B`;
+}
+
+function fileCategory(name) {
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  if (["zip", "rar", "7z", "tar", "gz", "xz", "bz2", "iso"].includes(ext)) return "archive";
+  if (["mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v"].includes(ext)) return "video";
+  if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic"].includes(ext)) return "image";
+  if (["mp3", "flac", "wav", "aac", "ogg", "m4a", "opus"].includes(ext)) return "audio";
+  if (["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "epub"].includes(ext)) return "doc";
+  return "other";
+}
+
+function fileIconSvg(category) {
+  const paths = {
+    archive: `<path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/>`,
+    video: `<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m10 9 5 3-5 3z"/>`,
+    image: `<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>`,
+    audio: `<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>`,
+    doc: `<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>`,
+    other: `<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>`,
+  };
+  return `<svg class="file-ic ${category}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths[category] || paths.other}</svg>`;
+}
+
+function splitPath(relPath) {
+  const idx = relPath.lastIndexOf("/");
+  if (idx === -1) return { dir: "", name: relPath };
+  return { dir: relPath.slice(0, idx + 1), name: relPath.slice(idx + 1) };
 }
 
 function isValidLink(text) {
@@ -138,12 +193,12 @@ function startExpireCountdown() {
     const mins = Math.floor(remain / 60000);
     const secs = Math.floor((remain % 60000) / 1000);
     if (remain === 0) {
-      expirePill.textContent = "直链已过期，请刷新";
+      expirePill.textContent = "直链已过期";
       expirePill.className = "expire-pill expired";
       clearInterval(expireTimer);
       expireTimer = null;
     } else {
-      expirePill.textContent = `直链约剩 ${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+      expirePill.textContent = `约剩 ${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
       expirePill.className = remain < 10 * 60 * 1000 ? "expire-pill warn" : "expire-pill";
     }
   };
@@ -165,6 +220,7 @@ function setBusy(busy) {
     pushBtn.disabled = true;
     exportMenu.classList.add("hidden");
   } else {
+    skeletonWrap.classList.add("hidden");
     progressTrack.classList.add("hidden");
     progressBar.classList.remove("indeterminate");
     progressBar.style.width = "0%";
@@ -172,7 +228,7 @@ function setBusy(busy) {
   }
 }
 
-function getVisibleRowIndices() {
+function getOrderedVisibleIndices() {
   const keyword = searchInput.value.trim().toLowerCase();
   const indices = [];
   filesData.forEach((item, idx) => {
@@ -181,12 +237,34 @@ function getVisibleRowIndices() {
       indices.push(idx);
     }
   });
+  if (sortKey) {
+    indices.sort((a, b) => {
+      if (sortKey === "size") {
+        return ((filesData[a].size || 0) - (filesData[b].size || 0)) * sortDir;
+      }
+      if (sortKey === "status") {
+        const sa = rowStatuses[a]?.text || "";
+        const sb = rowStatuses[b]?.text || "";
+        return sa.localeCompare(sb, "zh-CN") * sortDir;
+      }
+      const na = filesData[a].rel_path || filesData[a].name || "";
+      const nb = filesData[b].rel_path || filesData[b].name || "";
+      return na.localeCompare(nb, "zh-CN") * sortDir;
+    });
+  }
   return indices;
+}
+
+function updateSortIndicators() {
+  ["name", "size", "status"].forEach((k) => {
+    const el = document.getElementById(`sort-${k}`);
+    if (el) el.textContent = sortKey === k ? (sortDir === 1 ? "▲" : "▼") : "";
+  });
 }
 
 function updateSelectionSummary() {
   const total = filesData.length;
-  const visible = getVisibleRowIndices();
+  const visible = getOrderedVisibleIndices();
   const keyword = searchInput.value.trim();
   const count = checkedRows.size;
   let totalBytes = 0;
@@ -219,25 +297,27 @@ function updateSelectionSummary() {
 
 function setStatusCell(row, text, kind = "muted") {
   rowStatuses[row] = { text, kind };
-  const cell = document.getElementById(`status-${row}`);
-  if (cell) {
-    cell.textContent = text;
-    cell.className = `col-status status-${kind}`;
+  const pill = document.getElementById(`status-pill-${row}`);
+  if (pill) {
+    pill.textContent = text;
+    pill.title = text;
+    pill.className = `status-pill ${kind}`;
   }
 }
 
 function renderTable() {
   fileTbody.innerHTML = "";
-  const keyword = searchInput.value.trim().toLowerCase();
-  emptyState.classList.toggle("hidden", filesData.length > 0);
+  const keyword = searchInput.value.trim();
   searchClearBtn.classList.toggle("hidden", !keyword);
+  const visible = getOrderedVisibleIndices();
+  emptyState.classList.toggle("hidden", filesData.length > 0 || !skeletonWrap.classList.contains("hidden"));
+  updateSortIndicators();
 
-  filesData.forEach((item, idx) => {
+  visible.forEach((idx) => {
+    const item = filesData[idx];
     const tr = document.createElement("tr");
-    const displayName = item.rel_path || item.name || "unnamed";
-    if (keyword && !displayName.toLowerCase().includes(keyword)) {
-      tr.classList.add("hidden");
-    }
+    const fullPath = item.rel_path || item.name || "unnamed";
+    const { dir, name } = splitPath(fullPath);
 
     const tdCheck = document.createElement("td");
     tdCheck.className = "col-check";
@@ -252,7 +332,21 @@ function renderTable() {
     tdCheck.appendChild(cb);
 
     const tdName = document.createElement("td");
-    tdName.textContent = displayName;
+    const fileCell = document.createElement("div");
+    fileCell.className = "file-cell";
+    fileCell.innerHTML = fileIconSvg(fileCategory(name));
+    if (dir) {
+      const dirBadge = document.createElement("span");
+      dirBadge.className = "dir-badge";
+      dirBadge.textContent = dir;
+      fileCell.appendChild(dirBadge);
+    }
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "file-name";
+    nameSpan.textContent = name;
+    nameSpan.title = fullPath;
+    fileCell.appendChild(nameSpan);
+    tdName.appendChild(fileCell);
 
     const tdSize = document.createElement("td");
     tdSize.className = "col-size";
@@ -260,9 +354,13 @@ function renderTable() {
 
     const st = rowStatuses[idx] || { text: "待处理", kind: "muted" };
     const tdStatus = document.createElement("td");
-    tdStatus.id = `status-${idx}`;
-    tdStatus.className = `col-status status-${st.kind}`;
-    tdStatus.textContent = st.text;
+    tdStatus.className = "col-status";
+    const pill = document.createElement("span");
+    pill.id = `status-pill-${idx}`;
+    pill.className = `status-pill ${st.kind}`;
+    pill.textContent = st.text;
+    pill.title = st.text;
+    tdStatus.appendChild(pill);
 
     const tdOp = document.createElement("td");
     tdOp.className = "col-op";
@@ -270,36 +368,34 @@ function renderTable() {
     copyBtn.className = "copy-link-btn";
     copyBtn.textContent = "复制";
     copyBtn.title = "复制直链";
-    copyBtn.addEventListener("click", async () => {
+    copyBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
       try {
         await navigator.clipboard.writeText(item.raw_url);
         copyBtn.textContent = "已复制";
         copyBtn.classList.add("copied");
+        showToast("已复制直链", "ok");
         setTimeout(() => {
           copyBtn.textContent = "复制";
           copyBtn.classList.remove("copied");
         }, 1200);
       } catch (err) {
-        appendLog(`复制失败: ${err}`);
+        showToast(`复制失败: ${err}`, "err");
       }
     });
     tdOp.appendChild(copyBtn);
 
+    tr.addEventListener("click", (e) => {
+      if (e.target === cb || e.target === copyBtn) return;
+      cb.checked = !cb.checked;
+      if (cb.checked) checkedRows.add(idx);
+      else checkedRows.delete(idx);
+      updateSelectionSummary();
+    });
+
     tr.append(tdCheck, tdName, tdSize, tdStatus, tdOp);
     fileTbody.appendChild(tr);
   });
-}
-
-function filterTable() {
-  const keyword = searchInput.value.trim().toLowerCase();
-  searchClearBtn.classList.toggle("hidden", !keyword);
-  const rows = fileTbody.querySelectorAll("tr");
-  rows.forEach((tr, idx) => {
-    const item = filesData[idx];
-    const displayName = (item?.rel_path || item?.name || "").toLowerCase();
-    tr.classList.toggle("hidden", Boolean(keyword) && !displayName.includes(keyword));
-  });
-  updateSelectionSummary();
 }
 
 async function handleFetch(overrideUrl = null) {
@@ -315,7 +411,9 @@ async function handleFetch(overrideUrl = null) {
   filesData = [];
   checkedRows.clear();
   rowStatuses = [];
-  renderTable();
+  fileTbody.innerHTML = "";
+  emptyState.classList.add("hidden");
+  skeletonWrap.classList.remove("hidden");
   setBusy(true);
   progressTrack.classList.remove("hidden");
   progressBar.classList.add("indeterminate");
@@ -326,34 +424,44 @@ async function handleFetch(overrideUrl = null) {
     filesData = items;
     lastFetchedUrl = url;
     rowStatuses = items.map(() => ({ text: "待处理", kind: "muted" }));
+    skeletonWrap.classList.add("hidden");
     renderTable();
     if (items.length > 0) {
       const totalBytes = items.reduce((acc, f) => acc + (f.size || 0), 0);
-      appendLog(`已获取 ${items.length} 个文件，总大小 ${formatSize(totalBytes)}。`);
+      const msg = `已获取 ${items.length} 个文件，总大小 ${formatSize(totalBytes)}`;
+      appendLog(msg);
+      showToast(msg, "ok");
       startExpireCountdown();
     } else {
       appendLog("未获取到任何文件。");
+      showToast("未获取到任何文件", "info");
     }
   } catch (err) {
     appendLog(`获取文件列表失败: ${err}`);
+    showToast(`解析失败: ${err}`, "err");
   } finally {
     setBusy(false);
+    emptyState.classList.toggle("hidden", filesData.length > 0);
   }
 }
 
 async function handleTestRpc() {
   const cfg = getAria2ConfigFromInputs();
   if (!cfg.rpc) {
-    appendLog("请输入 Aria2 RPC 地址。");
+    showToast("请输入 Aria2 RPC 地址", "err");
     return;
   }
   testRpcBtn.disabled = true;
   appendLog("正在测试 Aria2 RPC 连接...");
   try {
     const ver = await invoke("test_aria2", { config: cfg });
+    setRpcDot("ok", `已连接 (v${ver})`);
     appendLog(`Aria2 连接成功 (v${ver})`);
+    showToast(`Aria2 连接成功 (v${ver})`, "ok");
   } catch (err) {
+    setRpcDot("err", `连接失败: ${err}`);
     appendLog(`Aria2 连接失败: ${err}`);
+    showToast(`Aria2 连接失败: ${err}`, "err");
   } finally {
     testRpcBtn.disabled = false;
   }
@@ -363,7 +471,7 @@ async function handlePush() {
   if (checkedRows.size === 0) return;
   const cfg = getAria2ConfigFromInputs();
   if (!cfg.rpc) {
-    appendLog("请输入 Aria2 RPC 地址。");
+    showToast("请输入 Aria2 RPC 地址", "err");
     return;
   }
 
@@ -383,9 +491,14 @@ async function handlePush() {
   try {
     const summary = await invoke("push_to_aria2", { tasks, config: cfg });
     if (summary.abort_reason) {
+      setRpcDot("err", summary.abort_reason);
       appendLog(`推送中止: ${summary.abort_reason}（成功 ${summary.success}，失败 ${summary.fail}）`);
+      showToast(`推送中止: ${summary.abort_reason}`, "err");
     } else {
-      appendLog(`推送完成：成功 ${summary.success} 个，失败 ${summary.fail} 个。`);
+      setRpcDot("ok", "Aria2 连接正常");
+      const msg = `推送完成：成功 ${summary.success}，失败 ${summary.fail}`;
+      appendLog(msg);
+      showToast(msg, summary.fail > 0 ? "info" : "ok");
     }
 
     if (summary.success > 0) {
@@ -404,6 +517,7 @@ async function handlePush() {
         if (shouldSave) {
           await invoke("save_aria2_config", { cfg });
           appendLog("Aria2 配置已保存。");
+          showToast("Aria2 配置已保存", "ok");
         }
       }
       for (const row of succeededRows) {
@@ -413,6 +527,7 @@ async function handlePush() {
     }
   } catch (err) {
     appendLog(`推送失败: ${err}`);
+    showToast(`推送失败: ${err}`, "err");
   } finally {
     setBusy(false);
   }
@@ -452,25 +567,23 @@ async function handleExport(format) {
     });
     if (!savePath) return;
     await invoke("write_export_file", { path: savePath, content });
-    const tip =
+    appendLog(
       format === "aria2"
-        ? `已导出 Aria2 输入文件（可执行 aria2c -i "${savePath}"）：${savePath}`
-        : `已导出 ${rows.length} 个文件的直链到 ${savePath}`;
-    appendLog(tip);
-    await dialog.message("请注意：直链有效期约 1 小时，超时后请点击“刷新直链”重新获取！", {
-      title: "导出成功",
-      kind: "info",
-    });
+        ? `已导出 Aria2 输入文件：${savePath}`
+        : `已导出 ${rows.length} 条直链到 ${savePath}`
+    );
+    showToast(`已导出 ${rows.length} 个文件（直链约 1 小时有效）`, "ok");
     checkedRows.clear();
     renderTable();
     updateSelectionSummary();
   } catch (err) {
     appendLog(`导出失败: ${err}`);
+    showToast(`导出失败: ${err}`, "err");
   }
 }
 
 function handleSelectAll() {
-  const visible = getVisibleRowIndices();
+  const visible = getOrderedVisibleIndices();
   if (visible.length === 0) return;
   const allChecked = visible.every((i) => checkedRows.has(i));
   visible.forEach((i) => {
@@ -518,7 +631,7 @@ async function checkClipboard() {
       clipboardBanner.classList.remove("hidden");
     }
   } catch {
-    // 剪贴板权限未授予时静默忽略
+    // 忽略无剪贴板权限的情况
   }
 }
 
@@ -562,11 +675,21 @@ async function init() {
 
   if (window.matchMedia) {
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-      if (themeSelect.value === "auto") {
-        applyTheme("auto", false);
-      }
+      if (themeSelect.value === "auto") applyTheme("auto", false);
     });
   }
+
+  document.querySelectorAll("thead th.sortable").forEach((th) => {
+    th.addEventListener("click", () => {
+      const key = th.dataset.sort;
+      if (sortKey === key) sortDir = -sortDir;
+      else {
+        sortKey = key;
+        sortDir = 1;
+      }
+      renderTable();
+    });
+  });
 
   linkInput.addEventListener("input", updateLinkValidation);
   pasteBtn.addEventListener("click", async () => {
@@ -577,7 +700,7 @@ async function init() {
         updateLinkValidation();
       }
     } catch (err) {
-      appendLog(`读取剪贴板失败: ${err}`);
+      showToast(`读取剪贴板失败: ${err}`, "err");
     }
   });
   clipboardUseBtn.addEventListener("click", () => {
@@ -592,30 +715,30 @@ async function init() {
   historyBtn.addEventListener("click", async (e) => {
     e.stopPropagation();
     const willOpen = historyPopover.classList.contains("hidden");
-    if (willOpen) {
-      await renderHistory();
-    }
+    if (willOpen) await renderHistory();
     historyPopover.classList.toggle("hidden");
   });
   clearHistoryBtn.addEventListener("click", async () => {
     await invoke("clear_history");
     await renderHistory();
+    showToast("已清空解析历史");
   });
 
-  advToggleBtn.addEventListener("click", () => {
-    advPanel.classList.toggle("hidden");
-  });
-
+  advToggleBtn.addEventListener("click", () => advPanel.classList.toggle("hidden"));
   refreshBtn.addEventListener("click", () => {
     if (lastFetchedUrl) handleFetch(lastFetchedUrl);
   });
 
   fetchBtn.addEventListener("click", () => handleFetch());
   testRpcBtn.addEventListener("click", handleTestRpc);
-  searchInput.addEventListener("input", filterTable);
+  searchInput.addEventListener("input", () => {
+    renderTable();
+    updateSelectionSummary();
+  });
   searchClearBtn.addEventListener("click", () => {
     searchInput.value = "";
-    filterTable();
+    renderTable();
+    updateSelectionSummary();
   });
   selectAllBtn.addEventListener("click", handleSelectAll);
   exportBtn.addEventListener("click", (e) => {
@@ -630,7 +753,13 @@ async function init() {
     const t = themeSelect.value;
     applyTheme(t, true);
     const label = resolveTheme(t) === "dark" ? "深色" : "浅色";
-    appendLog(`已切换为${label}主题与图标`);
+    showToast(`已切换为${label}主题与图标`);
+  });
+
+  logToggleBtn.addEventListener("click", () => {
+    const willShow = logView.classList.contains("hidden");
+    logView.classList.toggle("hidden");
+    logToggleText.textContent = willShow ? "收起日志" : "展开日志";
   });
 
   document.addEventListener("click", (e) => {
@@ -642,7 +771,6 @@ async function init() {
     }
   });
 
-  // 静默检查更新
   invoke("check_update")
     .then((info) => {
       if (info && info.latest && info.url) {
