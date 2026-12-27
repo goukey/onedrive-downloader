@@ -81,12 +81,30 @@ pub async fn test_connection(config: &Aria2Config) -> Result<String, String> {
     Ok(ver.to_string())
 }
 
+pub fn build_add_uri_options(config: &Aria2Config, out_name: &str) -> Value {
+    let mut opts = serde_json::Map::new();
+    opts.insert("out".into(), json!(out_name));
+    let dir = config.dir.trim();
+    if !dir.is_empty() {
+        opts.insert("dir".into(), json!(dir));
+    }
+    if let Ok(split) = config.split.trim().parse::<u32>() {
+        if split >= 1 {
+            let clamped = split.min(64).to_string();
+            opts.insert("split".into(), json!(clamped));
+            opts.insert("max-connection-per-server".into(), json!(clamped));
+        }
+    }
+    Value::Object(opts)
+}
+
 pub async fn add_uri(config: &Aria2Config, out_name: &str, url: &str) -> Result<String, String> {
     let secret = config.secret.trim();
+    let opts = build_add_uri_options(config, out_name);
     let params = if secret.is_empty() {
-        json!([[url], { "out": out_name }])
+        json!([[url], opts])
     } else {
-        json!([format!("token:{secret}"), [url], { "out": out_name }])
+        json!([format!("token:{secret}"), [url], opts])
     };
     let payload = json!({
         "jsonrpc": "2.0",
@@ -113,5 +131,20 @@ mod tests {
         assert!(validate_rpc_url("ftp://127.0.0.1:6800/jsonrpc").is_err());
         assert!(validate_rpc_url("http://127.0.0.1:6800/rpc").is_err());
         assert!(validate_rpc_url("").is_err());
+    }
+
+    #[test]
+    fn build_options_includes_dir_and_split() {
+        let cfg = Aria2Config {
+            rpc: "http://127.0.0.1:6800/jsonrpc".into(),
+            secret: "".into(),
+            dir: "D:/Downloads".into(),
+            split: "16".into(),
+        };
+        let opts = build_add_uri_options(&cfg, "sub/a.zip");
+        assert_eq!(opts["out"], "sub/a.zip");
+        assert_eq!(opts["dir"], "D:/Downloads");
+        assert_eq!(opts["split"], "16");
+        assert_eq!(opts["max-connection-per-server"], "16");
     }
 }

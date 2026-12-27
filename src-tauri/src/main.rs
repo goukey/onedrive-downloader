@@ -4,14 +4,22 @@ mod aria2;
 mod config;
 mod onedrive;
 
-use config::{Aria2Config, UiConfig};
+use config::{Aria2Config, HistoryEntry, UiConfig};
 use onedrive::FileItem;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{image::Image, AppHandle, Emitter, Window};
 
 const LIGHT_ICON_PNG: &[u8] = include_bytes!("../../assets/light/icon-256.png");
 const DARK_ICON_PNG: &[u8] = include_bytes!("../../assets/dark/icon-256.png");
+const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Serialize)]
+struct UpdateInfo {
+    latest: String,
+    url: String,
+}
 
 #[derive(Debug, Deserialize)]
 struct PushTask {
@@ -35,7 +43,69 @@ struct PushSummary {
 
 #[tauri::command]
 async fn fetch_files(share_url: String) -> Result<Vec<FileItem>, String> {
-    onedrive::fetch_onedrive_files(&share_url).await
+    let files = onedrive::fetch_onedrive_files(&share_url).await?;
+    let total_size: u64 = files.iter().map(|f| f.size).sum();
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    config::push_history(HistoryEntry {
+        url: share_url.trim().to_string(),
+        count: files.len(),
+        total_size,
+        timestamp,
+    });
+    Ok(files)
+}
+
+#[tauri::command]
+fn load_history() -> Vec<HistoryEntry> {
+    config::load_history()
+}
+
+#[tauri::command]
+fn clear_history() -> Result<(), String> {
+    config::clear_history()
+}
+
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    let parse = |s: &str| -> Vec<u64> {
+        s.trim_start_matches('v')
+            .split('.')
+            .filter_map(|p| p.parse::<u64>().ok())
+            .collect()
+    };
+    let l = parse(latest);
+    let c = parse(current);
+    l > c
+}
+
+#[tauri::command]
+async fn check_update() -> Option<UpdateInfo> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let resp = client
+        .get("https://api.github.com/repos/goukey/onedrive-downloader/releases/latest")
+        .header("User-Agent", "onedrive-downloader")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let data: serde_json::Value = resp.json().await.ok()?;
+    let tag = data.get("tag_name").and_then(|v| v.as_str())?;
+    let url = data.get("html_url").and_then(|v| v.as_str())?;
+    if is_newer_version(tag, CURRENT_VERSION) {
+        Some(UpdateInfo {
+            latest: tag.to_string(),
+            url: url.to_string(),
+        })
+    } else {
+        None
+    }
 }
 
 #[tauri::command]
@@ -153,6 +223,9 @@ fn main() {
             save_aria2_config,
             load_ui_config,
             save_ui_config,
+            load_history,
+            clear_history,
+            check_update,
             set_app_icon,
             write_export_file,
         ])

@@ -15,9 +15,10 @@
           <div class="title-row">
             <h1>OneDrive 个人版下载器</h1>
             <span class="badge">v3.0.0</span>
-            <span class="badge badge-rust">Rust + Tauri</span>
+            <span class="badge badge-rust">Rust</span>
+            <a id="updateBadge" class="badge badge-update hidden" target="_blank" rel="noreferrer"></a>
           </div>
-          <p class="subtitle">支持新版 1drv.ms 文件夹与单文件分享 · 自动分页 · 推送 Aria2</p>
+          <p class="subtitle">新版 1drv.ms 解析 · 自动分页 · 单文件直链 · Aria2 批量推送</p>
         </div>
         <div class="theme-control">
           <label for="themeSelect">外观</label>
@@ -29,19 +30,39 @@
         </div>
       </header>
 
+      <!-- 剪贴板自动检测提示条 -->
+      <div id="clipboardBanner" class="clipboard-banner hidden">
+        <span>检测到剪贴板中的 OneDrive 分享链接</span>
+        <button id="clipboardUseBtn" class="chip-btn">一键填入并解析</button>
+        <button id="clipboardCloseBtn" class="icon-btn" title="忽略">×</button>
+      </div>
+
       <!-- 分享链接卡片 -->
-      <section class="card">
+      <section class="card card-relative">
         <div class="row">
           <label class="section-label" for="linkInput">分享链接</label>
-          <input
-            id="linkInput"
-            type="text"
-            placeholder="粘贴 OneDrive 个人版短链接，例如 https://1drv.ms/..."
-            autocomplete="off"
-          />
+          <div class="input-group">
+            <input
+              id="linkInput"
+              type="text"
+              placeholder="粘贴 OneDrive 个人版短链接，例如 https://1drv.ms/..."
+              autocomplete="off"
+            />
+            <button id="pasteBtn" class="inline-action" title="从剪贴板粘贴">粘贴</button>
+          </div>
+          <button id="historyBtn" class="btn btn-secondary btn-compact" title="解析历史">历史</button>
           <button id="fetchBtn" class="btn btn-primary" disabled>获取文件列表</button>
         </div>
         <p id="linkHint" class="hint">支持的链接格式：https://1drv.ms/*</p>
+
+        <!-- 历史记录弹层 -->
+        <div id="historyPopover" class="popover hidden">
+          <div class="popover-head">
+            <span>最近解析</span>
+            <button id="clearHistoryBtn" class="text-btn">清空</button>
+          </div>
+          <div id="historyList" class="history-list"></div>
+        </div>
       </section>
 
       <!-- Aria2 配置卡片 -->
@@ -59,18 +80,44 @@
             id="secretInput"
             class="secret-input"
             type="password"
-            placeholder="留空表示无密码"
+            placeholder="留空无密码"
             autocomplete="off"
           />
-          <button id="testRpcBtn" class="btn btn-secondary">测试连接</button>
+          <button id="advToggleBtn" class="btn btn-secondary btn-compact">高级</button>
+          <button id="testRpcBtn" class="btn btn-secondary btn-compact">测试连接</button>
+        </div>
+        <div id="advPanel" class="adv-panel hidden">
+          <label class="section-label" for="dirInput">保存目录</label>
+          <input
+            id="dirInput"
+            type="text"
+            placeholder="可选，例如 D:/Downloads 或 /downloads"
+            autocomplete="off"
+          />
+          <label class="section-label inline-label" for="splitInput">线程数</label>
+          <input
+            id="splitInput"
+            class="split-input"
+            type="number"
+            min="1"
+            max="64"
+            placeholder="默认"
+          />
         </div>
       </section>
 
       <!-- 文件列表卡片 -->
       <section class="card card-grow">
         <div class="toolbar">
-          <span class="section-label">文件列表</span>
-          <input id="searchInput" class="search-input" type="text" placeholder="筛选文件名..." />
+          <div class="toolbar-left">
+            <span class="section-label auto-width">文件列表</span>
+            <span id="expirePill" class="expire-pill hidden"></span>
+            <button id="refreshBtn" class="text-btn hidden">刷新直链</button>
+          </div>
+          <div class="search-wrap">
+            <input id="searchInput" class="search-input" type="text" placeholder="筛选文件名..." />
+            <button id="searchClearBtn" class="search-clear hidden" title="清除筛选">×</button>
+          </div>
         </div>
 
         <div class="table-wrap">
@@ -81,6 +128,7 @@
                 <th>文件名</th>
                 <th class="col-size">大小</th>
                 <th class="col-status">状态</th>
+                <th class="col-op">操作</th>
               </tr>
             </thead>
             <tbody id="fileTbody"></tbody>
@@ -92,7 +140,13 @@
           <button id="selectAllBtn" class="btn btn-secondary" disabled>全选</button>
           <span id="selectionSummary" class="muted">未选择文件</span>
           <div class="spacer"></div>
-          <button id="exportBtn" class="btn btn-outline-success" disabled>导出直链</button>
+          <div class="export-wrap">
+            <button id="exportBtn" class="btn btn-outline-success" disabled>导出直链 ▾</button>
+            <div id="exportMenu" class="export-menu hidden">
+              <button data-format="txt">导出为纯文本清单 (.txt)</button>
+              <button data-format="aria2">导出为 Aria2 输入文件 (aria2c -i)</button>
+            </div>
+          </div>
           <button id="pushBtn" class="btn btn-primary" disabled>推送到 Aria2</button>
         </div>
       </section>
