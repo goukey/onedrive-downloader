@@ -487,10 +487,15 @@ input:disabled {
   padding: 7px 11px;
 }
 
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .btn-xs {
   padding: 5px 10px;
   font-size: 11.5px;
-  margin-right: 8px;
 }
 
 .btn-xs.active {
@@ -705,17 +710,18 @@ input:disabled {
 
 .search-ic {
   position: absolute;
-  left: 63px;
+  left: 10px;
   width: 13px;
   height: 13px;
   color: var(--text-muted);
   pointer-events: none;
+  z-index: 1;
 }
 
-.search-input {
+.search-wrap .search-input {
   width: 230px;
   flex: none;
-  padding: 5px 26px 5px 28px;
+  padding: 5px 28px 5px 30px;
   font-size: 12.5px;
 }
 
